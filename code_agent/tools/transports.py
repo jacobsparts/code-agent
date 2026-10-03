@@ -204,7 +204,7 @@ class _StdioMux:
         return _StdioQueue(self, name)
 
     def send(self, channel, item):
-        payload = pickle.dumps((channel, item), protocol=pickle.HIGHEST_PROTOCOL)
+        payload = pickle.dumps((channel, item), protocol=4)
         with self._write_lock:
             self._output.write(struct.pack("!I", len(payload)))
             self._output.write(payload)
@@ -457,7 +457,7 @@ _runtime_globals[__TARGET_NAME__](*_queues, *_args)
 
             if self._closed:
                 raise BrokenPipeError("stdio transport is closed")
-            payload = pickle.dumps((channel, item), protocol=pickle.HIGHEST_PROTOCOL)
+            payload = pickle.dumps((channel, item), protocol=4)
             with self._write_lock:
                 self._output.write(struct.pack("!I", len(payload)))
                 self._output.write(payload)
@@ -514,7 +514,7 @@ _runtime_globals[__TARGET_NAME__](*_queues, *_args)
 
         target_name, runtime_source = self._build_worker_payload(self._target)
         runtime_blob = base64.b64encode(runtime_source).decode()
-        args_blob = base64.b64encode(pickle.dumps(self._args, protocol=pickle.HIGHEST_PROTOCOL)).decode()
+        args_blob = base64.b64encode(pickle.dumps(self._args, protocol=4)).decode()
         bootstrap = self._bootstrap_source(
             target_name,
             runtime_blob,
