@@ -103,11 +103,25 @@ def reassemble_chat_completions_stream(body):
     }
 
 
+def reassemble_responses_stream(body):
+    for payload in _iter_sse_data_events(body):
+        event = json.loads(payload)
+        if event.get('type') == 'response.completed':
+            return event['response']
+
+
 def read_chat_completions_stream_as_json_bytes(response):
     body = response.read()
     if isinstance(body, bytes):
         body = body.decode()
     return json.dumps(reassemble_chat_completions_stream(body)).encode()
+
+
+def read_responses_stream_as_json_bytes(response):
+    body = response.read()
+    if isinstance(body, bytes):
+        body = body.decode()
+    return json.dumps(reassemble_responses_stream(body)).encode()
 
 
 class BufferedStreamingHTTPResponse:
@@ -130,3 +144,7 @@ class BufferedStreamingHTTPResponse:
 
 def wrap_chat_completions_streaming_response(response):
     return BufferedStreamingHTTPResponse(response, read_chat_completions_stream_as_json_bytes)
+
+
+def wrap_responses_streaming_response(response):
+    return BufferedStreamingHTTPResponse(response, read_responses_stream_as_json_bytes)

@@ -98,7 +98,7 @@ from .provider_admission import ProviderAdmission
 from .utils import UsageTracker
 from .llm_registry import get_model_config
 from .convo import Convo
-from .streaming import wrap_chat_completions_streaming_response
+from .streaming import wrap_chat_completions_streaming_response, wrap_responses_streaming_response
 from .repl_tool_adapter import REPL_EXECUTE_TOOL, ReplExecuteResponseError, repl_response_to_text, project_repl_tool_history
 
 # Define TCP keepalive constants for cross-platform compatibility
@@ -772,7 +772,7 @@ class LLMClient:
                 else tools or []
             )
         ]
-        req = {'model': self.model_config['model'], 'input': input_items, **config}
+        req = {'model': self.model_config['model'], 'input': input_items, **config, 'stream': True}
         if has_cache_breakpoint:
             req.setdefault('prompt_cache_options', {'mode': 'explicit'})
         if response_tools:
@@ -907,6 +907,7 @@ class LLMClient:
                 logger.debug(body)
             conn.request('POST', request_path, body, headers)
             response = conn.getresponse()
+            response = wrap_responses_streaming_response(response)
             response_data = response.read().decode()
             if logger.isEnabledFor(logging.INFO):
                 logger.info("---------- FROM LLM ----------")
