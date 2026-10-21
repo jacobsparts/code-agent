@@ -251,8 +251,17 @@ class SessionStore:
                     if parsed_expiry.tzinfo is None:
                         parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
                     if parsed_expiry > datetime.now(timezone.utc):
-                        conn.commit()
-                        return False, dict(existing)
+                        process_dead = False
+                        if existing["hostname"] == socket.gethostname():
+                            try:
+                                os.kill(existing["pid"], 0)
+                            except ProcessLookupError:
+                                process_dead = True
+                            except OSError:
+                                pass
+                        if not process_dead:
+                            conn.commit()
+                            return False, dict(existing)
 
                 conn.execute(
                     """
