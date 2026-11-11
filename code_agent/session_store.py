@@ -335,17 +335,21 @@ class SessionStore:
                 (session_id, seq, now, event_type, payload_json),
             )
             last_user_text = None
+            model = None
             if event_type == "message_added":
                 msg = payload.get("message", {})
+                if msg.get("role") == "assistant" and not msg.get("_synthetic"):
+                    model = payload.get("model")
                 if msg.get("role") == "user" and msg.get("_user_content"):
                     last_user_text = msg["_user_content"]
             conn.execute(
                 """
                 UPDATE sessions
-                SET updated_at = ?, last_user_text = COALESCE(?, last_user_text)
+                SET updated_at = ?, last_user_text = COALESCE(?, last_user_text),
+                    model = COALESCE(?, model)
                 WHERE session_id = ?
                 """,
-                (now, last_user_text, session_id),
+                (now, last_user_text, model, session_id),
             )
             conn.commit()
         return seq
@@ -633,7 +637,7 @@ class SessionStore:
             ).fetchone()
         return int(row["max_seq"]) + 1
 
-    def list_sessions(self, cwd: str | None = None, limit: int = 100, host: str | None = None) -> list[dict]:
+    def list_sessions(self, cwd: str | None = None, limit: int = 100, host: str | None = None, search: str | None = None) -> list[dict]:
         query = "SELECT * FROM sessions"
         args = []
         clauses = []
@@ -643,13 +647,42 @@ class SessionStore:
         if cwd is not None:
             clauses.append("cwd = ?")
             args.append(cwd)
+        if search:
+            clauses.append("""EXISTS (
+                SELECT 1 FROM session_events AS e,
+                    json_each(e.payload_json, '$.message.content') AS block
+                WHERE e.session_id = sessions.session_id
+                    AND e.event_type = 'message_added'
+                    AND json_extract(block.value, '$.type') = 'text'
+                    AND instr(json_extract(block.value, '$.text'), ?) > 0
+            )""")
+            args.append(search)
         if clauses:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY updated_at DESC LIMIT ?"
         args.append(limit)
         with self._connect() as conn:
-            rows = conn.execute(query, args).fetchall()
-        return [dict(row) for row in rows]
+            rows = [dict(row) for row in conn.execute(query, args).fetchall()]
+            if rows:
+                placeholders = ",".join("?" for _ in rows)
+                stats = conn.execute(f"""
+                    SELECT session_id, COUNT(*) AS message_count,
+                        SUM(CASE WHEN json_extract(payload_json, '$.message.role') = 'user'
+                            AND COALESCE(json_extract(payload_json, '$.message._user_content'), '') != ''
+                            THEN 1 ELSE 0 END) AS interaction_count,
+                        MAX(created_at) AS last_message_at
+                    FROM session_events
+                    WHERE session_id IN ({placeholders}) AND event_type = 'message_added'
+                        AND COALESCE(json_extract(payload_json, '$.message._synthetic'), 0) = 0
+                        AND json_extract(payload_json, '$.message.role') != 'system'
+                    GROUP BY session_id
+                """, [row["session_id"] for row in rows]).fetchall()
+                stats_by_id = {row["session_id"]: dict(row) for row in stats}
+                for row in rows:
+                    row.update(stats_by_id.get(row["session_id"], {
+                        "message_count": 0, "interaction_count": 0, "last_message_at": None,
+                    }))
+        return rows
 
     def save_preview_blob(self, session_id: str, key: str, content: str) -> None:
         now = utc_now_iso()

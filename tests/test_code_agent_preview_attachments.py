@@ -1020,6 +1020,49 @@ def test_replay_attachment_invalidated_removes_attachment_refs(tmp_path):
 
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_resume_restores_available_saved_model(tmp_path, monkeypatch, available):
+    from code_agent import llm_registry
+
+    monkeypatch.setattr(llm_registry, "list_models", lambda: [{"full_name": "provider/saved"}] if available else [])
+    monkeypatch.setattr(llm_registry, "resolve_model_name", lambda name: "provider/saved" if name == "saved" else name)
+
+    class ResumeAgent(CodeAgent):
+        @property
+        def llm_client(self):
+            return DummyClient()
+
+        def _replay_display_output(self):
+            pass
+
+        def _coalesce_context(self, **kwargs):
+            pass
+
+    agent = ResumeAgent()
+    agent._ensure_setup()
+    agent.model = "current"
+    agent._session_store = SessionStore(str(tmp_path / "sessions.db"))
+    sid = agent._session_store.create_session(str(tmp_path), "saved")
+    try:
+        assert agent.resume_session(sid) is True
+        assert agent.model == ("provider/saved" if available else "current")
+        assert agent._session_store.get_session(sid)["model"] == "saved"
+    finally:
+        agent.close()
+
+
+def test_persist_assistant_updates_latest_session_model(tmp_path):
+    agent = make_persistent_agent(tmp_path)
+    agent._conversation = Convo(DummyClient(), "system")
+    agent.model = "provider/latest"
+    try:
+        agent._persist_message({"role": "assistant", "content": [{"type": "text", "text": "answer"}]})
+        assert agent._session_store.get_session(agent._session_id)["model"] == "provider/latest"
+        assert agent._session_store.get_events(agent._session_id)[-1]["payload"]["model"] == "provider/latest"
+    finally:
+        agent.close()
+
+
 def test_resume_session_materializes_persisted_attachment_refs(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

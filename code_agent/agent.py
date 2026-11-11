@@ -722,7 +722,10 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             self._bootstrap_persisted_conversation()
             if message.get("_event_seq") is not None:
                 return
-        seq = self._append_session_event("message_added", {"message": self._sanitize_message_for_persistence(message)})
+        payload = {"message": self._sanitize_message_for_persistence(message)}
+        if message.get("role") == "assistant" and not message.get("_synthetic"):
+            payload["model"] = self.model
+        seq = self._append_session_event("message_added", payload)
         if seq is not None:
             self.conversation.update_message(message, _event_seq=seq)
             self._tag_latest_segment_seq(message, seq)
@@ -2790,6 +2793,13 @@ If you don't know how to proceed:
             del self._repl_startup_injected
         if hasattr(self, '_worker_attachment_helpers_injected'):
             del self._worker_attachment_helpers_injected
+        saved_model = session.get("model")
+        if saved_model:
+            from code_agent.llm_registry import list_models, resolve_model_name
+            if resolve_model_name(saved_model) in {model["full_name"] for model in list_models()}:
+                self._set_model(saved_model)
+            else:
+                print(f"{DIM}Session model unavailable: {saved_model}; keeping {self.model}.{RESET}")
         _ = self.conversation
         self._suspend_persistence = True
         try:
