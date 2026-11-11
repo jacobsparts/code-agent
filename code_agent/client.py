@@ -581,6 +581,8 @@ class LLMClient:
             }
             if self.tool_mode == "repl_execute":
                 req["tools"] = [REPL_EXECUTE_TOOL]
+                if self.model_config.get("force_tool_calls"):
+                    req["tool_choice"] = "required"
             elif tools:
                 raise TypeError("Provider-side tool calls are not supported by Code Agent")
             if self.model_config['port'] == 443:
@@ -777,6 +779,8 @@ class LLMClient:
             req.setdefault('prompt_cache_options', {'mode': 'explicit'})
         if response_tools:
             req['tools'] = response_tools
+            if self.model_config.get('force_tool_calls'):
+                req['tool_choice'] = 'required'
         return req
 
     def _parse_responses_result(self, response_json):

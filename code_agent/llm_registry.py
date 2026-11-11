@@ -46,6 +46,7 @@ class ModelConfig:
     reasoning_cost: float = None
     timeout: int = None
     tools: bool = None
+    force_tool_calls: bool = False
     tool_mode: str = None
     explicit_prompt_cache: bool = False
     headers: dict = field(default_factory=dict)

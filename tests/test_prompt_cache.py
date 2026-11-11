@@ -10,6 +10,49 @@ from code_agent.convo import Convo
 from code_agent.repl_attachment_mixin import AudioAttachment, ImageAttachment
 
 
+@pytest.mark.parametrize("api_type", ["completions", "responses"])
+@pytest.mark.parametrize("force", [None, False, True])
+@pytest.mark.parametrize("tool_mode", [None, "repl_execute"])
+def test_force_tool_calls_only_with_injected_tools(monkeypatch, api_type, force, tool_mode):
+    config = dict(model="test", api_type=api_type, host="example.test", port=443,
+                  path="/test", headers={}, api_key=None, config={}, tool_mode=tool_mode)
+    if force is not None:
+        config["force_tool_calls"] = force
+    monkeypatch.setattr("code_agent.client.get_model_config", lambda name: config)
+    client = LLMClient("test/model")
+    messages = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    if api_type == "responses":
+        req = client._responses_request(messages, None)
+    else:
+        class Captured(Exception):
+            pass
+
+        class Connection(_Connection):
+            def request(self, method, path, body, headers):
+                self.requests.append(json.loads(body))
+                raise Captured()
+
+        monkeypatch.setattr("code_agent.client.DeadlineHTTPSConnection", Connection)
+        Connection.requests = []
+        with pytest.raises(Captured):
+            client._call_completions(messages, None)
+        req = Connection.requests[0]
+    assert "force_tool_calls" not in req
+    assert bool(req.get("tools")) == (tool_mode == "repl_execute")
+    if force and tool_mode == "repl_execute":
+        assert req["tool_choice"] == "required"
+    else:
+        assert "tool_choice" not in req
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_model_force_tool_calls_field(force):
+    from code_agent.llm_registry import ModelConfig
+
+    assert ModelConfig(model="test", provider=None).force_tool_calls is False
+    assert ModelConfig(model="test", provider=None, force_tool_calls=force).force_tool_calls is force
+
+
 class CanonicalClient:
     model_name = "test/canonical"
     model_config = {}
