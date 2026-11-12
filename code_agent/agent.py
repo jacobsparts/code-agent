@@ -294,12 +294,9 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
     def _flush_pending_session_events(self):
         if not self._session_id:
             return
-        pending = self._pending_session_events
-        self._pending_session_events = []
-        for event_type, payload in pending:
-            seq = self._next_event_seq
-            self._session_store.append_event(self._session_id, seq, event_type, payload)
-            self._next_event_seq += 1
+        while self._pending_session_events:
+            event_type, payload = self._pending_session_events[0]
+            self._write_session_event(event_type, payload, pending=True)
 
     def _bootstrap_persisted_conversation(self):
         if getattr(self, '_suspend_persistence', False):
@@ -322,9 +319,20 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             return None
         self._ensure_live_session()
         self._flush_pending_session_events()
-        seq = self._next_event_seq
-        self._session_store.append_event(self._session_id, seq, event_type, payload)
-        self._next_event_seq += 1
+        return self._write_session_event(event_type, payload)
+
+    def _write_session_event(self, event_type, payload, *, message=None, pending=False):
+        seq = self._session_store.get_next_seq(self._session_id)
+        try:
+            self._session_store.append_event(self._session_id, seq, event_type, payload)
+        finally:
+            self._next_event_seq = self._session_store.get_next_seq(self._session_id)
+            if self._next_event_seq == seq + 1:
+                if message is not None:
+                    self.conversation.update_message(message, _event_seq=seq)
+                    self._tag_latest_segment_seq(message, seq)
+                if pending:
+                    del self._pending_session_events[0]
         return seq
 
     def _authoritative_persisted_projection(self, *, coalesce=True):
@@ -725,10 +733,11 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
         payload = {"message": self._sanitize_message_for_persistence(message)}
         if message.get("role") == "assistant" and not message.get("_synthetic"):
             payload["model"] = self.model
-        seq = self._append_session_event("message_added", payload)
-        if seq is not None:
-            self.conversation.update_message(message, _event_seq=seq)
-            self._tag_latest_segment_seq(message, seq)
+        if getattr(self, '_suspend_persistence', False):
+            return
+        self._ensure_live_session()
+        self._flush_pending_session_events()
+        self._write_session_event("message_added", payload, message=message)
 
     _worker_attachment_helpers = r"""
 import json as _code_agent_json
