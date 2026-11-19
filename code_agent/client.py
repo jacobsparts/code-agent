@@ -735,13 +735,20 @@ class LLMClient:
                 elif kind == 'attachment':
                     content.append(self._responses_attachment(block))
                 elif kind == 'reasoning':
-                    flush_content()
+                    if not self.model_config.get('preserve_reasoning'):
+                        continue
                     metadata = block.get('provider_metadata') or {}
-                    if 'encrypted_content' in metadata:
+                    reasoning = metadata.get('responses_reasoning')
+                    if reasoning is not None:
+                        flush_content()
                         message_items.append({
                             'type': 'reasoning',
-                            'encrypted_content': metadata['encrypted_content'],
                             'summary': [],
+                            **{
+                                key: reasoning[key]
+                                for key in ('id', 'content', 'summary', 'encrypted_content')
+                                if key in reasoning
+                            },
                         })
                 elif kind == 'tool_call':
                     flush_content()
@@ -825,25 +832,21 @@ class LLMClient:
             elif kind == 'output_text':
                 blocks.append({'type': 'text', 'text': item['text']})
             elif kind == 'reasoning':
-                summary = []
-                for part in item.get('summary', []):
-                    part_kind = part['type']
-                    if part_kind in ('summary_text', 'text'):
-                        summary.append(part['text'])
-                    else:
-                        raise NotImplementedError(
-                            "Unknown Responses reasoning summary type: "
-                            f"{part_kind!r}"
-                        )
-                block = {
-                    'type': 'reasoning',
-                    'text': '\n'.join(summary),
+                reasoning = {
+                    key: item[key]
+                    for key in ('id', 'content', 'summary', 'encrypted_content')
+                    if key in item
                 }
-                if 'encrypted_content' in item:
-                    block['provider_metadata'] = {
-                        'encrypted_content': item['encrypted_content'],
-                    }
-                blocks.append(block)
+                blocks.append({
+                    'type': 'reasoning',
+                    'text': '\n'.join(
+                        part['text']
+                        for field in ('content', 'summary')
+                        for part in item.get(field) or []
+                        if part.get('text')
+                    ),
+                    'provider_metadata': {'responses_reasoning': reasoning},
+                })
             elif kind == 'function_call':
                 blocks.append({
                     'type': 'tool_call',
