@@ -41,7 +41,7 @@ Select the appropriate model automatically from this set when building agents:
 | Model | Use |
 |---|---|
 | `omniroute/deepseek-v4-flash` | Fast, cheap, good general-purpose agentic model for bulk execution. No vision support. |
-| `omniroute/gemini-3.8-flash` | Fast high intelligence model for agentic workflows, good agentic and REPL performance. General purpose default. |
+| `omniroute/gemini-4-hydrogen` | Fast high intelligence model for agentic workflows, good agentic and REPL performance. General purpose default. |
 | `omniroute/gpt-5.6-sol-medium` | Highest-intelligence model for advanced planning and reasoning. Best REPL performance and a good orchestrator. Vision support. |
 
 - If requirements do not clearly justify one of the models, ask the user.
@@ -90,7 +90,7 @@ print(agent.run("hash hello world"))
 from agentlib import BaseAgent
 
 class ReportAgent(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = """You write concise reports from provided records.
 Call submit_report when done."""
 
@@ -122,7 +122,7 @@ from typing import Literal
 from agentlib import BaseAgent
 
 class DecisionAgent(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = "Choose an action, then call decide."
 
     @BaseAgent.tool
@@ -161,7 +161,7 @@ class ReviewDecision(BaseModel):
     confidence: str = Field(..., description="high, medium, or low")
 
 class Reviewer(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = "Review the item, then call submit_decision."
 
     @BaseAgent.tool(model=ReviewDecision)
@@ -287,7 +287,7 @@ Use `repl_startup` to preload imports, constants, clients, or data.
 
 ```python
 class ResearchREPL(REPLAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = """You answer questions about the preloaded `data` object.
 Use emit(answer, release=True)."""
 
@@ -321,7 +321,7 @@ This is often the best balance: structured outer agent, REPL only for hard analy
 from agentlib import BaseAgent, REPLAgent
 
 class ResearchREPL(REPLAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = """Answer specific data questions using Python.
 If the answer is already in summaries, say so. Use emit(answer, release=True)."""
 
@@ -336,7 +336,7 @@ If the answer is already in summaries, say so. Use emit(answer, release=True).""
         ]
 
 class PricingAgent(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = """Make the pricing decision from the summaries.
 Use research only for specific questions not answered by the summaries."""
 
@@ -422,7 +422,7 @@ Use when:
 from agentlib.cli import CLIAgent
 
 class Assistant(CLIAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = "You are helpful. Call submit_response for final answers."
     welcome_message = "[bold]Assistant[/bold]"
     cli_prompt = "assistant> "
@@ -453,7 +453,7 @@ Use attachments for large named context that may be updated or invalidated.
 from agentlib import AttachmentMixin, BaseAgent
 
 class DocAgent(AttachmentMixin, BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = "Answer using attached documents."
 
     @BaseAgent.tool
@@ -528,7 +528,7 @@ Production lessons:
 from agentlib import BaseAgent
 
 class WorkflowAgent(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
 
     @BaseAgent.tool
     def think(self, notes: str = "Working notes"):
@@ -562,7 +562,7 @@ Use a script to select work, call an agent per item, then apply side effects.
 
 ```python
 class ItemReviewer(BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = open("review.prompt").read()
 
     def __init__(self, manager):
@@ -707,7 +707,7 @@ For BaseAgent file editors, use `FilePatchMixin`.
 from agentlib import BaseAgent, FilePatchMixin
 
 class Editor(FilePatchMixin, BaseAgent):
-    model = "opencode/minimax-m3"
+    model = "omniroute/muse-ember-1.0"
     system = "Edit files using apply_patch, then call done."
     patch_preview = None
 

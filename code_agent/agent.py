@@ -1925,6 +1925,8 @@ when appropriate, but verify assumptions before relying on it.
 If the user asks for an opinion or summary and no computation is needed,
 respond with emit(...) directly rather than writing unnecessary setup code.
 
+For read-only conversation history exploration, see the usage guide in the code_agent.history module docstring.
+
 >>> how_this_works()
 
 1. You write Python code as your response (no markdown fences)
