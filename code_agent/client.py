@@ -31,6 +31,8 @@ class DeadlineHTTPResponse(http.client.HTTPResponse):
         return super().begin()
 
     def read1(self, amt=-1):
+        if self.fp is None:
+            return b""
         self._apply_deadline()
         return super().read1(amt)
 
@@ -914,7 +916,8 @@ class LLMClient:
                 logger.debug(body)
             conn.request('POST', request_path, body, headers)
             response = conn.getresponse()
-            response = wrap_responses_streaming_response(response)
+            if response.status == 200 and "text/event-stream" in response.getheader("Content-Type", "").lower():
+                response = wrap_responses_streaming_response(response)
             response_data = response.read().decode()
             if logger.isEnabledFor(logging.INFO):
                 logger.info("---------- FROM LLM ----------")
