@@ -35,7 +35,6 @@ The following functions are injected into the config's namespace before it runs:
 | `timeout` | Request timeout in seconds |
 | `rpm` | Host-wide requests-per-minute limit |
 | `concurrency` | Strict host-wide active-request limit; enables admission when configured |
-| `tools` | Whether this provider supports native tool calls |
 | `headers` | Extra HTTP headers for completions and responses requests |
 
 ### `register_model` parameters

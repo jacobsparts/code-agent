@@ -164,21 +164,9 @@ def _text_only_content(blocks, context):
     return '\n'.join(text)
 
 
-def _apply_native_policy(messages, native):
+def _project_direct_history(messages):
     projected = []
     for message in messages:
-        if not native and message['role'] == 'tool':
-            text = _text_only_content(
-                message['content'], 'tool result'
-            )
-            projected.append({
-                'role': 'user',
-                'content': [{
-                    'type': 'text',
-                    'text': f"{message.get('name', 'tool')}: {text}",
-                }],
-            })
-            continue
         content = []
         for block in message['content']:
             kind = block['type']
@@ -262,14 +250,13 @@ def _openai_compatible_message_to_transport_blocks(message):
 class LLMClient:
     usage_tracker = UsageTracker()
 
-    def __init__(self, model_name, native=None):
+    def __init__(self, model_name):
         self.model_name = resolve_model_name(model_name)
         self.model_config = get_model_config(model_name)
         self.timeout = self.model_config.get('timeout')
         self.provider_admission = ProviderAdmission.from_model_config(
             self.model_name, self.model_config
         )
-        self.native = self.model_config.get('tools') if native is None else native
         self.tool_mode = self.model_config.get('tool_mode')
         self.on_retry = None
         self._current_input_bytes = None
@@ -1285,7 +1272,7 @@ class LLMClient:
         if self.tool_mode == "repl_execute":
             messages = project_repl_tool_history(messages)
         else:
-            messages = _apply_native_policy(messages, self.native)
+            messages = _project_direct_history(messages)
         size_tools = [REPL_EXECUTE_TOOL] if self.tool_mode == "repl_execute" else tools
         self._validate_context_budget(self._input_bytes(messages, size_tools))
         api_type = self.model_config['api_type']

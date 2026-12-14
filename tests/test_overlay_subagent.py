@@ -681,7 +681,6 @@ register_provider(
     timeout=30,
     rpm=100000,
     concurrency=10,
-    tools=False,
     api_type="completions",
 )
 register_model(

@@ -23,7 +23,6 @@ class ProviderConfig:
     rpm: float = None
     concurrency: int = None
     timeout: int = 900
-    tools: bool = False
     preserve_reasoning: bool = False
     api_type: str = "completions"
     token_transform: object = None    # callable(usage_dict) -> usage_dict
@@ -52,7 +51,6 @@ class ModelConfig:
     cached_cost: float = None
     reasoning_cost: float = None
     timeout: int = None
-    tools: bool = None
     force_tool_calls: bool = False
     tool_mode: str = None
     explicit_prompt_cache: bool = False
@@ -240,7 +238,6 @@ register_provider("openai",
     rpm=100,
     concurrency=30,
     timeout=300,
-    tools=True,
     api_type="responses",
 )
 
@@ -263,7 +260,6 @@ register_provider("anthropic",
     rpm=100,
     concurrency=30,
     timeout=300,
-    tools=True,
     api_type="messages"
 )
 register_model("anthropic","claude-sonnet-4-6",
@@ -302,7 +298,6 @@ register_provider("google",
     rpm=60,
     concurrency=10,
     timeout=None,
-    tools=True,
     api_type="gemini",
     token_transform=gemini_token_transform,
 )
