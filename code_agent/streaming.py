@@ -60,8 +60,9 @@ def reassemble_chat_completions_stream(body):
             delta = choice.get("delta") or {}
             if delta.get("role"):
                 message["role"] = delta["role"]
-            if delta.get("content"):
-                message["content"] += delta["content"]
+            for field in ("content", "reasoning_content"):
+                if text := delta.get(field):
+                    message[field] = message.get(field, "") + text
             for call_delta in delta.get("tool_calls") or []:
                 index = call_delta["index"]
                 call = tool_calls.setdefault(index, {

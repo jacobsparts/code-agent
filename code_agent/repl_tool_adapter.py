@@ -41,6 +41,9 @@ def _join_python(parts):
     return "\n".join(part.rstrip("\n") for part in parts if part != "")
 
 
+def _reasoning_blocks(message):
+    return [block for block in message["content"] if block["type"] == "reasoning"]
+
 def repl_response_to_text(message):
     blocks = message["content"]
     calls = []
@@ -64,7 +67,7 @@ def repl_response_to_text(message):
                 "Response must include a repl_execute tool call with valid Python."
             )
         if _python_source(text):
-            return {**message, "content": [{"type": "text", "text": text}]}
+            return {**message, "content": [*_reasoning_blocks(message), {"type": "text", "text": text}]}
         raise ReplExecuteResponseError(
             "Response without a repl_execute tool call must be valid Python. "
             "Use repl_execute with emit(...) for prose responses."
@@ -100,7 +103,7 @@ def repl_response_to_text(message):
         raise ReplExecuteResponseError(
             "repl_execute response must produce valid Python."
         )
-    return {**message, "content": [{"type": "text", "text": text}]}
+    return {**message, "content": [*_reasoning_blocks(message), {"type": "text", "text": text}]}
 
 
 def _message_text(message):
@@ -181,7 +184,7 @@ def project_repl_tool_history(messages):
         call_id = f"repl_{call_number:06d}"
         projected.append({
             "role": "assistant",
-            "content": [{
+            "content": [*_reasoning_blocks(message), {
                 "type": "tool_call",
                 "id": call_id,
                 "name": "repl_execute",

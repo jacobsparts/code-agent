@@ -1,6 +1,8 @@
 import os
 import sys
 
+from code_agent.llm_registry import get_model_config, model_label
+
 
 def _fit(text: str, width: int) -> str:
     if width <= 0:
@@ -24,7 +26,7 @@ def _render(items, selected, scroll_offset, term_width, term_height, current_mod
     out = ['\x1b[?25l', '\x1b[2J', '\x1b[H']
     title = ' /model '
     out.append(f'\x1b[7m{title:<{term_width}}\x1b[0m\n')
-    subtitle = '  ↑/↓ navigate | PgUp/PgDn page | Enter select model | Esc cancel'
+    subtitle = '  ↑/↓ navigate | PgUp/PgDn page | Enter apply | Esc cancel'
     out.append(f'\x1b[2m{_fit(subtitle, term_width):<{term_width}}\x1b[0m\n\n')
 
     header_lines = 3
@@ -43,10 +45,15 @@ def _render(items, selected, scroll_offset, term_width, term_height, current_mod
         end = '\x1b[0m' if style else ''
         aliases = item.get("aliases") or []
         alias_text = f" ({', '.join(aliases)})" if aliases else ""
-        line = f' {marker} {checkbox} {item["full_name"]}{alias_text}'
+        line = f' {marker} {checkbox} {model_label(item["full_name"], item.get("effort"))}{alias_text}'
         out.append(f'{style}{line[:term_width]:<{term_width}}{end}\n')
 
     selected_item = items[selected]
+    mode = selected_item["tool_mode"] or "direct"
+    execution = f"[T] Execution: {mode}" if selected_item["can_toggle_tools"] else "Execution: direct (fixed)"
+    reasoning = "preserve" if selected_item["preserve_reasoning"] else "discard"
+    options = f"  {execution} | [R] Reasoning: {reasoning}"
+    out.append(_fit(options, term_width) + "\n")
     footer = f'  {len(items)} models  •  current: {current_model}  •  selected: {selected_item["full_name"]}'
     out.append(f'\x1b[2m{footer[:term_width]:<{term_width}}\x1b[0m')
     return ''.join(out)
@@ -62,15 +69,21 @@ def _render_empty(term_width, term_height):
     return ''.join(out)
 
 
-def select_model_ui(altmode, models: list[dict], current_model: str) -> str | None:
+def select_model_ui(altmode, models: list[dict], client) -> dict | None:
     from .prompt import RawMode
 
     items = [dict(item) for item in models]
+    current_model = client.model_name
     selected = 0
     for idx, item in enumerate(items):
         if item["full_name"] == current_model:
             selected = idx
-            break
+            config = client.model_config
+        else:
+            config = get_model_config(item["full_name"])
+        item["tool_mode"] = config.get("tool_mode")
+        item["preserve_reasoning"] = config["preserve_reasoning"]
+        item["can_toggle_tools"] = config["api_type"] in ("responses", "completions")
     scroll_offset = 0
 
     session = altmode.session()
@@ -97,8 +110,13 @@ def select_model_ui(altmode, models: list[dict], current_model: str) -> str | No
                     return None
                 if not items:
                     continue
+                item = items[selected]
                 if c in (10, 13):
-                    return items[selected]["full_name"]
+                    return item
+                if k.lower() == b"t" and item["can_toggle_tools"]:
+                    item["tool_mode"] = None if item["tool_mode"] else "repl_execute"
+                if k.lower() == b"r":
+                    item["preserve_reasoning"] = not item["preserve_reasoning"]
                 if c == 27 and len(k) >= 3 and k[1] == 91:
                     if k[2] == 65:
                         selected = max(0, selected - 1)

@@ -44,7 +44,7 @@ from code_agent.repl_attachment_mixin import (
 )
 
 from code_agent.cli import CLIMixin
-from code_agent.llm_registry import ModelNotFoundError
+from code_agent.llm_registry import ModelNotFoundError, model_label, registry, split_effort
 from code_agent.client import ContextOverflowError
 from code_agent.cli.terminal import DIM, RESET, Panel, strip_ansi, TEXT
 from code_agent.session_store import SessionStore
@@ -143,6 +143,13 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
         client.on_retry = self.on_retry
         return client
 
+    def _model_label(self):
+        return model_label(self.model, registry.effort(self.model))
+
+    def _set_effort(self, effort):
+        registry.set_effort(self.model, effort, remember=True)
+        self.llm_client.model_config["effort"] = registry.effort(self.model)
+
     def _set_model(self, new_model: str) -> bool:
         from code_agent.llm_registry import resolve_model_name
         new_model = resolve_model_name(new_model)
@@ -166,7 +173,7 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             index = -1 if direction > 0 else 0
         new_model = choices[(index + direction) % len(choices)]
         self._set_model(new_model)
-        return f"{DIM}Model changed: {self.model}{RESET}"
+        return f"{DIM}Model changed: {self._model_label()}{RESET}"
 
     def _cycle_model_reverse(self) -> str | None:
         return self._cycle_model(-1)
@@ -3050,9 +3057,7 @@ Return only the replacement user prompt text.
         # Display welcome banner with model info
         welcome = getattr(self, 'welcome_message', '')
         if welcome:
-            from code_agent.llm_registry import resolve_model_name
-            full_model_name = resolve_model_name(self.model)
-            banner_lines = [welcome, f"[dim]{full_model_name}[/dim]"]
+            banner_lines = [welcome, f"[dim]{self._model_label()}[/dim]"]
             if self.session_host() != "local":
                 banner_lines.append(f"[dim]{self.session_host()}[/dim]")
             banner = "\n".join(banner_lines)
@@ -3073,7 +3078,7 @@ Return only the replacement user prompt text.
         commands.extend(["/exec [instructions]", "/resume [session_id]"])
         if not self.agent_mode:
             commands.append("/fork [session_id]")
-        commands.extend(["/skills [name]", "/subagents [model]", "/attach <file>", "/detach <file>", "/attachments", "/model [name]", "/tokens"])
+        commands.extend(["/skills [name]", "/subagents [model]", "/attach <file>", "/detach <file>", "/attachments", "/model [name]", "/effort [value]", "/tokens"])
         startup_commands = f"Commands: {', '.join(commands)}"
         startup_help = f"[dim]{startup_commands}[/dim]"
         self.console.print(startup_help)
@@ -3335,30 +3340,47 @@ Return only the replacement user prompt text.
                             self._display_text(f"{DIM}  {name} (expanded preview, {size_kb:.1f}KB, {line_count} lines){RESET}", kind="status")
                     continue
 
+                if user_input.split(None, 1)[:1] == ["/effort"]:
+                    self._display_input_block(user_input, include_header=False)
+                    parts = user_input.split()
+                    if len(parts) > 2:
+                        self._display_text("Usage: /effort [value]")
+                        continue
+                    if len(parts) == 2:
+                        self._set_effort(parts[1])
+                    effort = registry.effort(self.model) or "null (omitted)"
+                    self._display_text(f"{DIM}Effort: {effort}{RESET}")
+                    continue
+
                 if user_input.strip().startswith("/model"):
                     self._display_input_block(user_input, include_header=False)
                     parts = user_input.strip().split(None, 1)
+                    selection = None
                     if len(parts) == 1:
-                        from code_agent.llm_registry import list_models, resolve_model_name
+                        from code_agent.llm_registry import list_models
                         from code_agent.cli.models import select_model_ui
-                        selected_model = select_model_ui(altmode, list_models(), resolve_model_name(self.model))
-                        if selected_model is None:
+                        selection = select_model_ui(altmode, list_models(discover=True), self.llm_client)
+                        if selection is None:
                             continue
-                        new_model = selected_model
+                        new_model = selection["full_name"]
                     else:
                         new_model = parts[1].strip()
 
-                    old_model = self.model
                     try:
-                        # Validate the model exists by trying to get its config
-                        from code_agent.llm_registry import get_model_config, resolve_model_name
+                        from code_agent.llm_registry import get_model_config
                         get_model_config(new_model)
-                        new_model = resolve_model_name(new_model)
-                        if new_model == old_model:
-                            self._display_text(f"{DIM}Current model: {old_model}{RESET}", kind="status")
-                            continue
-                        self._set_model(new_model)
-                        self._display_text(f"{DIM}Model changed: {new_model}{RESET}", kind="status")
+                        changed = self._set_model(new_model)
+                        if selection:
+                            registry.remember_options(new_model, selection)
+                            client = self.llm_client
+                            client.tool_mode = selection["tool_mode"]
+                            client.model_config.update(tool_mode=client.tool_mode,
+                                                       preserve_reasoning=selection["preserve_reasoning"])
+                        _, effort = split_effort(new_model)
+                        if effort:
+                            self._set_effort(effort)
+                        status = "Model changed" if changed else "Current model"
+                        self._display_text(f"{DIM}{status}: {self._model_label()}{RESET}", kind="status")
                     except ModelNotFoundError as e:
                         self._display_text(f"{DIM}{str(e)}{RESET}", kind="status")
                     continue
@@ -3391,7 +3413,7 @@ Return only the replacement user prompt text.
                             from code_agent.llm_registry import get_model_config, resolve_model_name
                             subagent_model = parts[1].strip()
                             get_model_config(subagent_model)
-                            subagent_model = resolve_model_name(subagent_model)
+                            subagent_model = model_label(resolve_model_name(subagent_model), split_effort(subagent_model)[1])
                             model_locked = True
                         else:
                             # Inherit parent's model
@@ -4803,9 +4825,11 @@ Examples:
 
     try:
         from code_agent.llm_registry import get_model_config, resolve_model_name
-        for model in configured_models:
+        for model in [*configured_models, args.model]:
             get_model_config(model)
-        get_model_config(args.model)
+            _, effort = split_effort(model)
+            if effort:
+                registry.set_effort(model, effort)
         configured_models = [resolve_model_name(model) for model in configured_models]
         args.model = resolve_model_name(args.model)
         if not configured_models:

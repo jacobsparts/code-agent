@@ -1,4 +1,10 @@
+import http.client
+import json
 import os
+import re
+import warnings
+from pathlib import Path
+from contextlib import closing
 from dataclasses import dataclass, field
 from code_agent.dotenv import load_dotenv
 
@@ -37,6 +43,7 @@ class ModelConfig:
     path: str = None
     config: dict = field(default_factory=dict)
     preserve_reasoning: object = None
+    effort: str = None
     context_window: int = None
     context_constraint: int = None
     max_input_tokens: int = None
@@ -55,19 +62,102 @@ class ModelConfig:
     def request_path(self):
         return self.path or self.provider.path
 
+def split_effort(name):
+    match = re.search(r" \[([^\s\[\]]+)\]$", name)
+    return (name[:match.start()], match[1]) if match else (name, None)
+
+def model_label(name, effort):
+    return f"{name} [{effort}]" if effort else name
+
 class EndpointRegistry:
     def __init__(self):
         self._models = {}
         self._providers = {}
         self._aliases = {}
+        self._model_defaults = {}
+        self._pending_discovery = {}
+        self._discovery_errors = {}
+        self._efforts_path = Path.home() / ".code-agent" / "efforts.json"
+        self._efforts = json.loads(self._efforts_path.read_text()) if self._efforts_path.exists() else {}
+        self._options_path = self._efforts_path.with_name("model_options.json")
+        self._options = json.loads(self._options_path.read_text()) if self._options_path.exists() else {}
+        self._overrides = {}
 
-    def list_models(self):
+    def remember_options(self, name, selection):
+        name = self.resolve_model_name(name)
+        defaults = self.get_model_config(name, use_options=False)
+        options = {key: selection[key] for key in ("tool_mode", "preserve_reasoning")
+                   if selection[key] != defaults[key]}
+        if options == self._options.get(name, {}):
+            return
+        if options:
+            self._options[name] = options
+        else:
+            del self._options[name]
+        self._options_path.parent.mkdir(exist_ok=True)
+        self._options_path.write_text(json.dumps(self._options, indent=2))
+
+    def set_effort(self, name, effort, *, remember=False):
+        name = self.resolve_model_name(name)
+        if not remember:
+            self._overrides[name] = effort
+            return
+        self._overrides.pop(name, None)
+        if effort == "default":
+            self._efforts.pop(name, None)
+        else:
+            self._efforts[name] = effort
+        self._efforts_path.parent.mkdir(exist_ok=True)
+        self._efforts_path.write_text(json.dumps(self._efforts, indent=2))
+
+    def effort(self, name, explicit=None):
+        effort = explicit or self._overrides.get(name) or self._efforts.get(name)
+        if effort in (None, "default"):
+            effort = self._models[name].effort if name in self._models else None
+        return None if effort == "null" else effort
+
+    def _discover(self, provider):
+        path = self._pending_discovery.pop(provider, None)
+        if not path:
+            return
+        prov = self._providers[provider]
+        headers = {"Authorization": f"Bearer {prov.api_key}", **prov.headers}
+        try:
+            with closing(http.client.HTTPSConnection(prov.host, prov.port, timeout=10)) as conn:
+                conn.request("GET", path, headers=headers)
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ValueError(f"HTTP {response.status} {response.reason}")
+                models = json.load(response)["data"]
+
+            for model in models:
+                alias = model["id"]
+                if f"{provider}/{alias}" in self._models:
+                    continue
+                limit = model.get("limit", {})
+                limits = {
+                    "context_window": limit.get("context") or model.get("context_length") or model.get("context_window"),
+                    "max_input_tokens": limit.get("input"),
+                }
+                self.register_model(provider, alias, **{
+                    k: v for k, v in limits.items() if type(v) is int and v > 0
+                })
+        except Exception as exc:
+            self._discovery_errors[provider] = f"Model discovery failed for {provider}: {exc}"
+
+    def list_models(self, *, discover=False):
+        if discover:
+            for provider in list(self._pending_discovery):
+                self._discover(provider)
+                if provider in self._discovery_errors:
+                    warnings.warn(self._discovery_errors[provider])
         aliases_by_model = {}
         for alias, full_name in self._aliases.items():
             aliases_by_model.setdefault(full_name, []).append(alias)
         return [
             {
                 "full_name": full_name,
+                "effort": self.effort(full_name),
                 "provider": model.provider.provider,
                 "alias": full_name.split("/", 1)[1],
                 "model": model.model,
@@ -77,13 +167,20 @@ class EndpointRegistry:
             if model.provider.api_key
         ]
 
-    def register_provider(self, name, **kwargs):
-        kwargs['provider'] = name
-        self._providers[name] = ProviderConfig(**kwargs)
+    def register_provider(self, name, *, models_path=None, model_defaults=None, **kwargs):
+        self._providers[name] = ProviderConfig(provider=name, **kwargs)
+        self._model_defaults[name] = model_defaults or {}
+        if models_path and self._providers[name].api_key:
+            self._pending_discovery[name] = models_path
 
     def register_model(self, provider, alias, aliases=None, **kwargs):
         if not (prov_obj := self._providers.get(provider)):
             raise ValueError(f"unknown provider: {provider}")
+        defaults = self._model_defaults[provider]
+        for key in ("config", "headers"):
+            if key in defaults:
+                kwargs[key] = {**defaults[key], **kwargs.get(key, {})}
+        kwargs = {**defaults, **kwargs}
         kwargs.setdefault('model', alias)
         for key in ("context_window", "context_constraint", "max_input_tokens"):
             if key in kwargs:
@@ -99,12 +196,18 @@ class EndpointRegistry:
     def resolve_model_name(self, name):
         """Resolve an alias or short name to the full model name (provider/model).
         Returns the input unchanged if not an alias."""
+        name, _ = split_effort(name)
         return self._aliases.get(name, name)
 
-    def get_model_config(self, name):
-        try:
-            model_obj = self._models[self._aliases.get(name, name)]
-        except KeyError:
+    def get_model_config(self, name, *, use_options=True):
+        _, effort = split_effort(name)
+        full_name = self.resolve_model_name(name)
+        if full_name not in self._models and "/" in full_name:
+            provider = full_name.split("/", 1)[0]
+            self._discover(provider)
+            if provider in self._discovery_errors:
+                raise ModelNotFoundError(self._discovery_errors[provider])
+        if not (model_obj := self._models.get(full_name)):
             raise ModelNotFoundError(
                 f"Unknown model '{name}'\nAvailable models:\n"
                 + "\n".join(f"  - {model['full_name']}" for model in self.list_models())
@@ -114,6 +217,8 @@ class EndpointRegistry:
         return {
             **{k:v for k,v in model_obj.__dict__.items() if not k == 'provider'},
             **{k:v for k,v in model_obj.provider.__dict__.items() if model_obj.__dict__.get(k) is None},
+            **(self._options.get(full_name, {}) if use_options else {}),
+            'effort': self.effort(full_name, effort),
             'provider': model_obj.provider.provider,
             'headers': {**model_obj.provider.headers, **model_obj.headers},
             'path': model_obj.provider.path,
@@ -139,20 +244,16 @@ register_provider("openai",
     api_type="responses",
 )
 
-for conf, efforts in (
-    ({'model': 'gpt-5.4', 'input_cost': 2.5, 'cached_cost': 0.25, 'output_cost': 15.0}, ('none', 'medium', 'high')),
-    ({'model': 'gpt-5.5', 'input_cost': 5.0, 'cached_cost': 0.5, 'output_cost': 30.0}, ('none', 'medium', 'high')),
-    ({'model': 'gpt-5.6-luna', 'input_cost': 0.2, 'cached_cost': 0.02, 'output_cost': 1.2}, ('high','xhigh')),
-    ({'model': 'gpt-5.6-sol', 'input_cost': 5.0, 'cached_cost': 0.5, 'output_cost': 30.0}, ('medium', 'high', 'xhigh', 'max')),
-):
-    for effort in efforts:
-        suffix = '' if (effort == 'none' or len(efforts) == 1) else f"-{effort}"
-        kwargs = {**conf, "config":{"reasoning_effort": effort}} if effort else conf
-        if conf['model'].startswith('gpt-5.6'):
-            kwargs = {**kwargs, 'explicit_prompt_cache': True}
-            kwargs.setdefault('config', {})['prompt_cache_key'] = 'jp-code-agent-001'
-        register_model("openai", f"{conf['model']}{suffix}", **kwargs)
-
+register_model("openai", "gpt-5.4", effort="high",
+    input_cost=2.5, cached_cost=0.25, output_cost=15.0)
+register_model("openai", "gpt-5.5", effort="high",
+    input_cost=5.0, cached_cost=0.5, output_cost=30.0)
+register_model("openai", "gpt-5.6-luna", effort="high",
+    input_cost=0.2, cached_cost=0.02, output_cost=1.2,
+    explicit_prompt_cache=True, config={"prompt_cache_key": "jp-code-agent-001"})
+register_model("openai", "gpt-5.6-sol", effort="high",
+    input_cost=5.0, cached_cost=0.5, output_cost=30.0,
+    explicit_prompt_cache=True, config={"prompt_cache_key": "jp-code-agent-001"})
 
 ### Anthropic ###
 

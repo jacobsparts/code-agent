@@ -98,7 +98,7 @@ class DeadlineHTTPSConnection(_DeadlineConnectionMixin, http.client.HTTPSConnect
 from .provider_admission import ProviderAdmission
 
 from .utils import UsageTracker
-from .llm_registry import get_model_config
+from .llm_registry import get_model_config, resolve_model_name
 from .convo import Convo
 from .streaming import wrap_chat_completions_streaming_response, wrap_responses_streaming_response
 from .repl_tool_adapter import REPL_EXECUTE_TOOL, ReplExecuteResponseError, repl_response_to_text, project_repl_tool_history
@@ -234,6 +234,8 @@ def _openai_compatible_message_to_transport_blocks(message):
                 raise NotImplementedError(
                     f"Unknown OpenAI-compatible response content type: {kind!r}"
                 )
+    if reasoning := message.get('reasoning_content'):
+        blocks.insert(0, {'type': 'reasoning', 'text': reasoning})
     for call in message.get('tool_calls') or []:
         function = call['function']
         blocks.append({
@@ -261,11 +263,11 @@ class LLMClient:
     usage_tracker = UsageTracker()
 
     def __init__(self, model_name, native=None):
-        self.model_name = model_name
+        self.model_name = resolve_model_name(model_name)
         self.model_config = get_model_config(model_name)
         self.timeout = self.model_config.get('timeout')
         self.provider_admission = ProviderAdmission.from_model_config(
-            model_name, self.model_config
+            self.model_name, self.model_config
         )
         self.native = self.model_config.get('tools') if native is None else native
         self.tool_mode = self.model_config.get('tool_mode')
@@ -571,7 +573,7 @@ class LLMClient:
         """
         transport_messages = list(messages)
         context_window = self.model_config.get('context_window')
-        extra_config = dict(self.model_config.get('config', {}))
+        extra_config = self._openai_config()
         current_max_tokens = extra_config.get('max_tokens')
         max_tokens_retry = 0
 
@@ -678,10 +680,21 @@ class LLMClient:
             finally:
                 conn.close()
 
-    def _responses_request(self, messages, tools):
+    def _openai_config(self):
         config = dict(self.model_config.get('config', {}))
+        config.pop('reasoning_effort', None)
+        if effort := self.model_config.get('effort'):
+            config['reasoning_effort'] = effort
+        return config
+
+    def _responses_request(self, messages, tools):
+        config = self._openai_config()
+        reasoning = dict(config.pop('reasoning', {}))
+        reasoning.pop('effort', None)
         if 'reasoning_effort' in config:
-            config['reasoning'] = {'effort': config.pop('reasoning_effort')}
+            reasoning['effort'] = config.pop('reasoning_effort')
+        if reasoning:
+            config['reasoning'] = reasoning
         if 'max_tokens' in config:
             config['max_output_tokens'] = config.pop('max_tokens')
         input_items = []
@@ -783,7 +796,7 @@ class LLMClient:
                 else tools or []
             )
         ]
-        req = {'model': self.model_config['model'], 'input': input_items, **config, 'stream': True}
+        req = {'model': self.model_config['model'], 'input': input_items, 'stream': True, **config}
         if has_cache_breakpoint:
             req.setdefault('prompt_cache_options', {'mode': 'explicit'})
         if response_tools:
@@ -799,8 +812,8 @@ class LLMClient:
             kind = item['type']
             if kind == 'message':
                 phase = item.get('phase')
-                block_type = 'text' if phase in (None, 'final') else 'commentary'
-                if phase not in (None, 'final', 'commentary'):
+                block_type = 'text' if phase in (None, 'final', 'final_answer') else 'commentary'
+                if phase not in (None, 'final', 'final_answer', 'commentary'):
                     sys.stderr.write(
                         f"Warning: unrecognized Responses API message phase: {phase!r}\n"
                     )
