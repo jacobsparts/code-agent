@@ -17,10 +17,10 @@ $ coda
 ──────────────────────────────────
 Code Agent
 Python REPL-based coding assistant
-gpt-5.6-sol-medium
+openai/gpt-5.6-sol [medium]
 ──────────────────────────────────
 Enter = submit | Alt+Enter = newline | Ctrl+O = transcript | Esc Esc = rewind | Ctrl+C = interrupt | Ctrl+D = quit
-Commands: /repl, /rewind, /exec [instructions], /resume [session_id], /fork [session_id], /skills [name], /subagents [model], /attach <file>, /detach <file>, /attachments, /model [name], /tokens
+Commands: /repl, /rewind, /exec [instructions], /resume [session_id], /fork [session_id], /skills [name], /subagents [model], /attach <file>, /detach <file>, /attachments, /model [name], /effort [value], /tokens
 Loading AGENTS.md
 
 > What's the current status of the database migration?
@@ -44,7 +44,7 @@ You're already at the latest revision. Nothing pending.
 
 Session ended. Goodbye!
 Resume session: coda --resume f5867c0c-6963-405e-9c6a-c775cea6cb6a
-gpt-5.6-sol-medium: In=12847, Cached=41203, Rsn=1024, Out=843, Cost=$0.018
+gpt-5.6-sol: In=12847, Cached=41203, Rsn=1024, Out=843, Cost=$0.018
 ```
 
 ---
@@ -57,7 +57,7 @@ gpt-5.6-sol-medium: In=12847, Cached=41203, Rsn=1024, Out=843, Cost=$0.018
 
 **Natural for models.** Writing Python is a core, well-trained capability, so this approach holds up across a wide range of models, not just the largest frontier ones.
 
-**Agent-defined tools.** Tools in Code Agent are ordinary Python functions in the REPL namespace, not predefined JSON schemas stuffed into the system prompt. That is dramatically more token-efficient, and it means the agent can define its own tools at runtime — a function it writes once can be used for the rest of the session, or it can load an entire framework from a skill.
+**Agent-defined tools.** Tools in Code Agent are ordinary Python functions in the REPL namespace. In direct mode, the model returns Python as text; in `repl_execute` mode, a single native tool call carries that Python. Neither mode needs a provider schema for every REPL function. That is dramatically more token-efficient, and it means the agent can define its own tools at runtime — a function it writes once can be used for the rest of the session, or it can load an entire framework from a skill.
 
 **AST-based preprocessing.** Model responses are parsed and transformed before execution, normalizing output patterns and handling common edge cases. Unrecoverable errors are retried silently, so the conversation stays uninterrupted.
 
@@ -108,7 +108,7 @@ Code Agent is a terminal tool, not a TUI that hijacks your screen. It uses the s
 
 - **`Ctrl+O`** — transcript viewer: inspect the persisted textual conversation, including attachment placeholders (not attachment payloads)
 - **`/repl`** — drop into the shared REPL yourself, write Python alongside the model, inspect state, inject values, then hand control back
-- **`/rewind`**, **`/fork`**, **`/resume`**, **`/subagents`**, **`/skills`**, **`/model`**, **`/tokens`** — standard slash commands
+- **`/rewind`**, **`/fork`**, **`/resume`**, **`/subagents`**, **`/skills`**, **`/model`**, **`/effort`**, **`/tokens`** — standard slash commands
 - **`/exec [instructions]`** — generate an editable continuation prompt, reset the active session to the beginning under the same session ID, clear non-auto context, and preload the prompt so you can start a fresh branch with preserved task context
 
 ---
@@ -154,7 +154,7 @@ code_agent_model = [
 
 ```
 
-The first entry is the default. Use `Tab` / `Shift+Tab` at the prompt to cycle forward or backward through the configured models, or select one directly with `/model` or `coda --model`.
+The first entry is the default. Use `Tab` / `Shift+Tab` at the prompt to cycle forward or backward through the configured models, or select one with `/model` or `coda --model`. The `/model` picker also has shortcuts for execution mode and reasoning replay. Use `/effort` to change reasoning effort without switching models.
 
 API keys can also be supplied with the `api_key` parameter on a provider definition, including when registering another endpoint such as [codex-gateway](https://github.com/jacobsparts/codex-gateway), [cursor-gateway](https://github.com/jacobsparts/cursor-gateway), a local server, or a corporate proxy. Project `.env` files remain supported as another option. Provider definitions can configure compatible endpoints, headers, concurrency, rate limits, and other transport settings; model definitions configure aliases, context windows, costs, request parameters, and per-model overrides. See [docs/configuration.md](docs/configuration.md) for the complete reference and examples.
 
