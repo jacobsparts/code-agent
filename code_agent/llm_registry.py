@@ -121,7 +121,8 @@ class EndpointRegistry:
         prov = self._providers[provider]
         headers = {"Authorization": f"Bearer {prov.api_key}", **prov.headers}
         try:
-            with closing(http.client.HTTPSConnection(prov.host, prov.port, timeout=10)) as conn:
+            connection_cls = http.client.HTTPSConnection if prov.port == 443 else http.client.HTTPConnection
+            with closing(connection_cls(prov.host, prov.port, timeout=10)) as conn:
                 conn.request("GET", path, headers=headers)
                 response = conn.getresponse()
                 if response.status != 200:
