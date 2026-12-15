@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from code_agent.cli.terminal import render_markdown, strip_ansi
 
 
@@ -178,3 +180,36 @@ def test_cycle_model_reverse_wraps_to_last_choice():
 
     assert agent.model == "model-c"
     assert "Model changed: model-c" in status
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        ([b"\x1b[B", b"\r", b"\x03", b"\x1b"], None),
+        ([b" ", b" ", b"\n", b"\x1b"], None),
+        ([b"\r", b"\x1b[B", b" ", b"\r"], [False, True]),
+        ([b" ", b"\x1b"], None),
+    ],
+)
+def test_skills_picker_applies_only_pending_changes(monkeypatch, keys, expected):
+    from unittest.mock import Mock
+
+    from code_agent.cli import prompt, skills
+
+    reads = Mock(side_effect=keys)
+    altmode = Mock()
+    monkeypatch.setattr(prompt, "RawMode", _NoopRawMode)
+    monkeypatch.setattr(skills.os, "read", reads)
+    monkeypatch.setattr(skills.sys, "stdin", _FakeStdin())
+    monkeypatch.setattr(skills, "_get_term_size", lambda: (100, 30))
+    items = [
+        {"name": name, "attached": False, "source": "test", "description": ""}
+        for name in ("first", "second")
+    ]
+
+    result = skills.select_skills_ui(altmode, items)
+
+    assert (None if result is None else [item["attached"] for item in result]) == expected
+    assert reads.call_count == len(keys)
+    assert [item["attached"] for item in items] == [False, False]
+    altmode.session.return_value.exit.assert_called_once()

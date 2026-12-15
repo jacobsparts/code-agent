@@ -20,11 +20,14 @@ def _get_term_size():
         return 100, 30
 
 
-def _render(items, selected, scroll_offset, term_width, term_height):
+def _render(items, selected, scroll_offset, term_width, term_height, changed):
     out = ['\x1b[?25l', '\x1b[2J', '\x1b[H']
     title = ' /skills '
     out.append(f'\x1b[7m{title:<{term_width}}\x1b[0m\n')
-    subtitle = '  ↑/↓ navigate | PgUp/PgDn page | Space toggle attach | Enter apply | Esc cancel'
+    subtitle = '  ↑/↓ navigate | PgUp/PgDn page | Space toggle attach'
+    if changed:
+        subtitle += ' | Enter apply'
+    subtitle += ' | Esc cancel'
     out.append(f'\x1b[2m{_fit(subtitle, term_width):<{term_width}}\x1b[0m\n\n')
     header_lines = 3
     footer_lines = 2
@@ -73,12 +76,14 @@ def select_skills_ui(altmode, skills: list[dict]) -> list[dict] | None:
             while True:
                 term_width, term_height = _get_term_size()
                 items_visible = max(1, (term_height - 5) // 3)
+                changed = any(item['attached'] != original['attached']
+                              for item, original in zip(items, skills))
                 if items:
                     if selected < scroll_offset:
                         scroll_offset = selected
                     if selected >= scroll_offset + items_visible:
                         scroll_offset = selected - items_visible + 1
-                    sys.stdout.write(_render(items, selected, scroll_offset, term_width, term_height))
+                    sys.stdout.write(_render(items, selected, scroll_offset, term_width, term_height, changed))
                 else:
                     sys.stdout.write(_render_empty(term_width, term_height))
                 sys.stdout.flush()
@@ -86,11 +91,11 @@ def select_skills_ui(altmode, skills: list[dict]) -> list[dict] | None:
                 if not k:
                     continue
                 c = k[0]
-                if c in (3, 27) and len(k) == 1:
+                if k == b'\x1b':
                     return None
                 if not items:
                     continue
-                if c in (10, 13):
+                if c in (10, 13) and changed:
                     return items
                 if c == 32:
                     items[selected]['attached'] = not items[selected]['attached']
