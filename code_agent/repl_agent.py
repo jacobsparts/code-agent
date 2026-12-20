@@ -1195,6 +1195,8 @@ Call help(function_name) for parameter descriptions.
                         pure_syntax_error = True
                         events = [ReplEvent(kind="error", text=output)]
                     else:
+                        if hasattr(self, "on_repl_execution_start"):
+                            self.on_repl_execution_start()
                         output, pure_syntax_error, events, corrected_code = self._execute_with_tool_handling(repl, content)
 
                         # Apply silent corrections to conversation (both sides see corrected code)

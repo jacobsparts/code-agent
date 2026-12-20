@@ -568,7 +568,7 @@ def test_code_agent_observe_statement_is_quiet_without_result(capsys):
     assert agent._header_pending is True
 
 
-def test_code_agent_clears_working_status_when_llm_call_completes():
+def test_code_agent_clears_waiting_status_when_llm_call_completes():
     from code_agent.agent import CodeAgentBase
 
     class Console:
@@ -585,6 +585,28 @@ def test_code_agent_clears_working_status_when_llm_call_completes():
     agent.on_llm_call_complete()
 
     assert agent.console.cleared == 1
+
+
+def test_code_agent_execution_status_is_replaced_by_first_output(capsys):
+    from code_agent.agent import CodeAgentBase
+
+    agent = CodeAgentBase.__new__(CodeAgentBase)
+    agent.repl_display = True
+    agent._turn_number = 8
+    agent._display_capture = []
+
+    agent.on_repl_execution_start()
+
+    status = capsys.readouterr().out
+    assert "Executing... (turn 8)" in status
+    assert not status.endswith("\n")
+    assert agent._display_capture == []
+
+    agent._emit_display_line("first output", uncapped=True)
+    agent._emit_display_line("second output", uncapped=True)
+
+    assert capsys.readouterr().out == "\x1b[1G\x1b[Kfirst output\nsecond output\n"
+    assert agent._display_capture == ["first output\n", "second output\n"]
 
 
 def test_configured_models_accepts_string_and_list(monkeypatch):

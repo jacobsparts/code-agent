@@ -695,11 +695,13 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             if self._display_line_count >= self.MAX_DISPLAY_LINES:
                 if not self._display_truncated:
                     notice = f"{DIM}[display truncated: per-turn limit of {self.MAX_DISPLAY_LINES} lines exceeded]{RESET}"
+                    self._clear_execution_status()
                     print(notice, flush=True)
                     self._capture_display_line(strip_ansi(notice))
                     self._display_truncated = True
                 return
             self._display_line_count += 1
+        self._clear_execution_status()
         if plain is None:
             plain = strip_ansi(colored)
         print(colored, flush=True)
@@ -1901,7 +1903,7 @@ def _code_agent_send_rg_available():
         return result
 
     welcome_message = "[bold]Code Agent[/bold]\nPython REPL-based coding assistant"
-    thinking_message = "Working..."
+    thinking_message = "Waiting for model..."
     interactive = True  # Enables multi-turn autonomous workflow
     repl_display = True
     response_formatting = True
@@ -2372,6 +2374,7 @@ If you don't know how to proceed:
 
     def _terminal_output_hook(self, value, release: bool) -> None:
         if not release:
+            self._clear_execution_status()
             text = str(value).rstrip("\n")
             for line in text.split("\n"):
                 print(f"\x1b[92m{line}\x1b[0m", flush=True)
@@ -2463,6 +2466,7 @@ If you don't know how to proceed:
                 if not self.repl_display:
                     return
                 text = str((event.data.get("args") or {}).get("content", ""))
+                self._clear_execution_status()
                 for line in text.split("\n"):
                     print(f"\x1b[93m{line}\x1b[0m", flush=True)
                     self._capture_display_line(line)
@@ -2629,6 +2633,7 @@ If you don't know how to proceed:
         if self.repl_display and not getattr(self, '_in_user_repl', False):
             error_display = "".join(event.text for event in events if event.kind == "error")
             if error_display.strip():
+                self._clear_execution_status()
                 self._flush_statement_echo()
                 for line in error_display.rstrip('\n').split('\n'):
                     print(f"\x1b[91m{line}\x1b[0m", flush=True)
@@ -2657,7 +2662,18 @@ If you don't know how to proceed:
         if self.repl_display:
             self.console.clear_line()
 
+    def on_repl_execution_start(self) -> None:
+        if self.repl_display:
+            self._execution_status_visible = True
+            print(f"{DIM}Executing... (turn {getattr(self, '_turn_number', 1)}){RESET}", end="", flush=True)
+
+    def _clear_execution_status(self) -> None:
+        if getattr(self, "_execution_status_visible", False):
+            self._execution_status_visible = False
+            self.console.clear_line()
+
     def on_repl_events_complete(self, events: list[ReplEvent]) -> None:
+        self._execution_status_visible = False
         self._turn_number = getattr(self, '_turn_number', 1) + 1
         self._turn_output_started = False
         if not self.repl_display:
@@ -2676,6 +2692,7 @@ If you don't know how to proceed:
         else:
             return
         self.console.clear_line()  # Clear previous status text
+        self._execution_status_visible = False
         self._turn_output_started = False  # Reset so next output clears this status
         print(f"{DIM}{status}{RESET}", end="", flush=True)
 
@@ -2993,6 +3010,7 @@ Return only the replacement user prompt text.
         self._repl_has_output = False
         self._turn_number = 1
         self._turn_output_started = False
+        self._execution_status_visible = False
         self._header_pending = False
         self._statement_direct_call = None
         self._statement_source = ""

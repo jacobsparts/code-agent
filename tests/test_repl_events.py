@@ -321,6 +321,7 @@ def test_run_loop_retries_unsupported_native_tool_call_as_syntax_error():
             self.responses = iter([malformed, corrected])
             self.call_messages = []
             self.retries = []
+            self.phases = []
 
         def _ensure_setup(self):
             pass
@@ -333,9 +334,17 @@ def test_run_loop_retries_unsupported_native_tool_call_as_syntax_error():
 
         def _conversation_call_with_context_recovery(self, messages):
             self.call_messages.append(messages)
+            self.phases.append("model")
             return next(self.responses)
 
+        def on_llm_call_complete(self):
+            self.phases.append("model complete")
+
+        def on_repl_execution_start(self):
+            self.phases.append("execution start")
+
         def _execute_with_tool_handling(self, repl, code):
+            self.phases.append("execute")
             self.complete = True
             self._final_result = "done"
             return "", False, [], code
@@ -347,6 +356,10 @@ def test_run_loop_retries_unsupported_native_tool_call_as_syntax_error():
 
     assert agent.run_loop(max_turns=1) == "done"
     assert agent.retries == [("syntax", 1)]
+    assert agent.phases == [
+        "model", "model complete",
+        "model", "model complete", "execution start", "execute",
+    ]
     assert agent.call_messages[0] == []
     assert agent.call_messages[1][0] == malformed
     assert "SyntaxError: Model returned an unsupported native tool call" in (
