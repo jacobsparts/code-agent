@@ -21,6 +21,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from multiprocessing import Queue
@@ -231,7 +232,7 @@ _MAX_REPL_OUTPUT_CHARS = 2_000_000
 
 
 class _StatementOutput:
-    def __init__(self, queue: Queue) -> None:
+    def __init__(self, queue: Optional[Queue]) -> None:
         self.queue = queue
         self.chunks: list[tuple[str, str]] = []
         self.size = 0
@@ -252,6 +253,8 @@ class _StatementOutput:
         else:
             self.chunks.append((kind, text))
         self.size += len(text)
+        if self.queue is None:  # Idle output has no live display consumer.
+            return len(text)
         if self._display_kind is None:
             self._display_kind = kind
         elif self._display_kind != kind:
@@ -277,15 +280,24 @@ class _StatementOutput:
     def flush(self) -> None:
         pass
 
+    def _close_spill(self) -> str:
+        path = self.file.name
+        self.file.close()
+        return f"[large output written to {path} ({self.size / 1_000_000:.1f}MB)]\n"
+
+    def idle_text(self) -> str:
+        if not self.size:
+            return ""
+        text = self._close_spill() if self.file else "".join(chunk for _, chunk in self.chunks)
+        return "[Asynchronous REPL output]\n" + text + ("" if text.endswith("\n") else "\n")
+
     def finish(self) -> None:
         if self._display_buf:
             self.queue.put(("display", (self._display_kind, self._display_buf)))
             self._display_buf = ""
             self._display_kind = None
         if self.file:
-            path = self.file.name
-            self.file.close()
-            spill = f"[large output written to {path} ({self.size / 1_000_000:.1f}MB)]\n"
+            spill = self._close_spill()
             self.queue.put(("output", spill))
             self.queue.put(("display", ("spill", spill)))
         else:
@@ -293,13 +305,41 @@ class _StatementOutput:
                 self.queue.put(chunk)
 
 
+class _SessionOutput:
+    """Route even cached stream references across statement boundaries."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.active = None
+        self.internal = False
+        self.idle = _StatementOutput(None)
+
+    def send(self, kind: str, text: str) -> int:
+        with self.lock:
+            # Background writes during silent setup/control code are still idle.
+            if self.active is not None and (
+                not self.internal or threading.current_thread() is threading.main_thread()
+            ):
+                return self.active.send(kind, text)
+            return self.idle.send(kind, text) if text else 0
+
+    def switch(self, active: Optional[_StatementOutput], drain: bool = False) -> str:
+        with self.lock:
+            self.active = active
+            self.internal = active is not None and not drain
+            if not drain or not self.idle.size:
+                return ""
+            pending, self.idle = self.idle, _StatementOutput(None)
+        return pending.idle_text()
+
+
 class _OutputWriter:
-    def __init__(self, output: _StatementOutput, original: Any) -> None:
+    def __init__(self, output: _SessionOutput, original: Any) -> None:
         self.output = output
         self.original = original
 
     def write(self, text: str) -> int:
-        return self.output.write(text)
+        return self.output.send("output", text)
 
     def flush(self) -> None:
         pass
@@ -347,27 +387,35 @@ def _tool_worker_main(
 
     signal.signal(signal.SIGINT, sigint_handler)
 
+    session = _SessionOutput()
+    repl_locals["_statement_output"] = session
+    stdout = _OutputWriter(session, sys.stdout)
+    stderr = _OutputWriter(session, sys.stderr)
+    sys.stdout, sys.stderr = stdout, stderr
     while True:
         try:
             msg = cmd_queue.get()
 
             if msg is None:
+                sys.stdout, sys.stderr = stdout.original, stderr.original
                 break
 
-            # Commands can be (seq_id, cmd) tuples or plain strings (legacy/injection)
-            if isinstance(msg, tuple):
-                seq_id, cmd = msg
-            else:
-                seq_id, cmd = None, msg
+            if msg == ("drain",):
+                output_queue.put(("idle", session.switch(None, drain=True)))
+                continue
 
+            if isinstance(msg, tuple):
+                seq_id, cmd, *options = msg
+                internal = options == ["internal"]
+            else:
+                seq_id, cmd, internal = None, msg, False
+
+            statement_output = _StatementOutput(output_queue)
+            pending = session.switch(statement_output, drain=not internal)
+            if pending:
+                output_queue.put(("idle" if seq_id is not None else "output", pending))
             command_active = True
             interrupt_in_progress = False
-            old_stdout = sys.stdout
-            old_stderr = sys.stderr
-            statement_output = _StatementOutput(output_queue)
-            repl_locals["_statement_output"] = statement_output
-            sys.stdout = _OutputWriter(statement_output, old_stdout)
-            sys.stderr = _OutputWriter(statement_output, old_stderr)
 
             had_error = False
             was_interrupted = False
@@ -382,7 +430,7 @@ def _tool_worker_main(
                                 code_obj = compile(ast.Expression(node.value), "<repl>", "eval")
                                 result = eval(code_obj, repl_locals)
                                 if result is not None:
-                                    statement_output.send("output", repr(result) + "\n")
+                                    session.send("output", repr(result) + "\n")
                             else:
                                 # Other statement - just exec
                                 mod = ast.Module(body=[node], type_ignores=[])
@@ -412,8 +460,8 @@ def _tool_worker_main(
                 sys.stderr.write(f"{type(e).__name__}: {e}\n")
             finally:
                 interrupt_in_progress = True
-                sys.stdout = old_stdout
-                sys.stderr = old_stderr
+                session.switch(None)
+                sys.stdout, sys.stderr = stdout, stderr
                 statement_output.finish()
 
             output_queue.put(("done", (seq_id, had_error, was_interrupted)))
@@ -523,7 +571,7 @@ class ToolREPL(SubREPL):
         """Override to use queue directly and handle tool worker."""
         self._ensure_session()
         self._running = True
-        self._cmd_queue.put(code)  # Plain string, worker uses seq_id=None
+        self._cmd_queue.put((None, code, "internal"))
 
         deadline = time.monotonic() + timeout
         error_output = []
@@ -552,6 +600,19 @@ class ToolREPL(SubREPL):
                 raise RuntimeError(
                     f"Timeout injecting code into REPL after {timeout:.1f}s"
                 ) from None
+
+    def _drain_idle(self) -> str:
+        if self._running or not self._transport or not self._transport.is_alive():
+            return ""
+        self._cmd_queue.put(("drain",))
+        while True:
+            try:
+                kind, data = self._output_queue.get(timeout=1)
+            except Empty:
+                self._check_worker_alive()
+                continue
+            if kind == "idle":
+                return data
 
     def poll_tool_request(self, timeout: float = 0.0) -> Optional[dict]:
         """
@@ -1115,6 +1176,27 @@ Call help(function_name) for parameter descriptions.
 
 
 
+    def _store_repl_output(self, output, output_for_llm):
+        if hasattr(self, 'process_output_for_llm'):
+            output_for_llm = self.process_output_for_llm(output_for_llm)
+        elif hasattr(self, 'process_repl_output'):
+            output_for_llm = self.process_repl_output(output_for_llm)
+
+        # Store full output as _stdout when it differs from filtered content
+        kwargs = {"_repl_output": True}
+        if output_for_llm != output:
+            kwargs['_stdout'] = output
+
+        if output_for_llm.strip():
+            self.usermsg(output_for_llm, **kwargs)
+        else:
+            self.usermsg("# [no output]", **kwargs)
+
+    def _messages_for_turn(self, repl):
+        if isinstance(repl, ToolREPL) and (pending := repl._drain_idle()):
+            self._store_repl_output(pending, pending)
+        return self._projected_messages()
+
     def run_loop(self, max_turns: int = 50, max_syntax_retries: int = 3) -> Any:
         """
         Main agent loop using REPL-first paradigm.
@@ -1132,7 +1214,7 @@ Call help(function_name) for parameter descriptions.
         for turn in range(max_turns):
             # Get REPL each turn to handle session restart (re-injects tools if needed)
             repl = self._get_tool_repl()
-            messages = self._projected_messages()
+            messages = self._messages_for_turn(repl)
 
             # Fire execute hook once at start of turn (before any attempts)
             if hasattr(self, 'on_repl_execute'):
@@ -1161,7 +1243,7 @@ Call help(function_name) for parameter descriptions.
                             if hasattr(self, 'on_retry'):
                                 self.on_retry("native_repl", native_retry)
                             _emit_event("native_repl_retry", attempt=native_retry)
-                            messages = self._projected_messages() + [{
+                            messages = self._messages_for_turn(repl) + [{
                                     "role": "user",
                                     "content": [{
                                         "type": "text",
@@ -1228,7 +1310,7 @@ Call help(function_name) for parameter descriptions.
                         "If you need to communicate text, do it from Python, for example with print(...) or the appropriate provided Python function.\n\n"
                         "Return only valid Python code."
                     )
-                    messages = self._projected_messages() + [
+                    messages = self._messages_for_turn(repl) + [
                             resp,
                             {
                                 "role": "user",
@@ -1272,20 +1354,7 @@ Call help(function_name) for parameter descriptions.
 
             # Feed output back to LLM as the REPL response.
             output_for_llm = self.build_output_for_llm(events)
-            if hasattr(self, 'process_output_for_llm'):
-                output_for_llm = self.process_output_for_llm(output_for_llm)
-            elif hasattr(self, 'process_repl_output'):
-                output_for_llm = self.process_repl_output(output_for_llm)
-
-            # Store full output as _stdout when it differs from filtered content
-            kwargs = {"_repl_output": True}
-            if output_for_llm != output:
-                kwargs['_stdout'] = output
-
-            if output_for_llm.strip():
-                self.usermsg(output_for_llm, **kwargs)
-            else:
-                self.usermsg("# [no output]", **kwargs)
+            self._store_repl_output(output, output_for_llm)
 
             if self.complete:
                 if hasattr(self, '_complete_value'):
@@ -1421,6 +1490,14 @@ Call help(function_name) for parameter descriptions.
                 self.on_repl_event(event)
 
         def publish_worker(message_type: str, text: str) -> None:
+            if message_type == "idle":
+                # The echo was published before dispatch. Keep idle output outside
+                # the statement in the transcript and statement-specific hooks.
+                event = ReplEvent(kind="output", text=text)
+                events.insert(statement_start, event)
+                if hasattr(self, "on_repl_event"):
+                    self.on_repl_event(event)
+                return
             event = normalize_worker_message(message_type, text)
             if event.kind == "display":
                 if hasattr(self, "on_repl_event"):
@@ -1439,6 +1516,7 @@ Call help(function_name) for parameter descriptions.
                 with _silence_compile_warnings():
                     echo = _format_echo(original_stmt)
                     display_echo = _format_echo_stdout(original_stmt)
+                statement_start = len(events)
                 publish(ReplEvent(
                     kind="statement_started",
                     data={

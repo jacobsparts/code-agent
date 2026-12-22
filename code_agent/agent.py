@@ -831,7 +831,7 @@ def _code_agent_send_rg_available():
         repl._running = True
         repl._cmd_seq += 1
         current_seq = repl._cmd_seq
-        repl._cmd_queue.put((current_seq, code))
+        repl._cmd_queue.put((current_seq, code, "internal"))
         chunks = []
         error_output = []
 

@@ -396,6 +396,60 @@ def test_dead_tool_repl_worker_restart_is_normal_repl_output():
     finally:
         repl.close()
 
+@pytest.mark.parametrize("before_model", [False, True])
+def test_idle_thread_output_delivered_once(tmp_path, before_model):
+    import time
+
+    agent = _CanonicalAgent()
+    agent.complete = False
+    agent.usermsg("start")
+    done = tmp_path / "done"
+    with ToolREPL(echo=False) as repl:
+        repl.inject_builtins()
+        agent._execute_with_tool_handling(repl, f"""
+import sys, threading
+from pathlib import Path
+saved = sys.stderr
+def notify():
+    print("new page")
+    print("warning", file=saved)
+    Path({str(done)!r}).touch()
+threading.Timer(0.1, notify).start()
+""")
+        deadline = time.monotonic() + 5
+        while not done.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        repl._inject_code("pass")
+        pending = "[Asynchronous REPL output]\nnew page\nwarning\n"
+        if before_model:
+            messages = agent._messages_for_turn(repl)
+            assert pending == messages[-1]["content"][0]["text"]
+        output, _, events, _ = agent._execute_with_tool_handling(repl, "42")
+        assert output == ("" if before_model else pending) + ">>> 42\n42\n"
+        assert events_output_text(events) == output
+        assert repl._drain_idle() == ""
+
+
+def test_thread_output_during_statement_stays_in_statement():
+    agent = REPLMixin()
+    agent.complete = False
+    with ToolREPL(echo=False) as repl:
+        repl.inject_builtins()
+        output, _, _, _ = agent._execute_with_tool_handling(repl, """
+import threading
+def run():
+    worker = threading.Thread(target=print, args=("foreground",))
+    worker.start()
+    worker.join()
+run()
+""")
+        assert output.endswith(">>> run()\nforeground\n")
+        assert "[Asynchronous REPL output]" not in output
+        assert repl._drain_idle() == ""
+
+
 def test_worker_interrupt_is_reported_in_statement_event():
     import threading
 
