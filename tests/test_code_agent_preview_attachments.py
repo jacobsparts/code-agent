@@ -662,7 +662,7 @@ def test_preview_uri_attachments_appear_in_context_notice():
     assert "unview(path_or_uri)" not in notice
 
 
-def test_context_pressure_notice_when_near_limit():
+def test_no_cleanup_notice_when_near_limit_without_actions():
     agent = make_agent()
     agent.llm_client.model_config["context_constraint"] = 100
     agent.llm_client.usage_tracker.input_tokens_per_byte = {agent.llm_client.model_name: 1.0}
@@ -674,8 +674,8 @@ def test_context_pressure_notice_when_near_limit():
     assert "unview(path_or_uri)" not in inventory
 
     notices = agent._context_management_ephemeral()
-    assert re.search(r"Context usage is \d+%[.,]", notices)
-    assert "Warn the user that the context window is nearly exhausted" in notices
+    assert "Context usage is" not in notices
+    assert "Reduce context now" not in notices
 
 
 def test_context_pressure_notice_combines_with_expanded_context():
@@ -697,7 +697,7 @@ def test_context_pressure_notice_combines_with_expanded_context():
     )
     notices = agent._context_management_ephemeral()
     assert re.search(r"Context usage is \d+%\.", notices)
-    assert "You are expected to clean up context now." in notices
+    assert "Reduce context now." in notices
     assert "unview(...)" in notices
     assert "Warn the user that the context window is nearly exhausted" not in notices
 
@@ -741,7 +741,6 @@ def test_dynamic_context_inventory_is_current_and_precedes_guidance():
     )
     agent._expanded_preview_refs = {"session://preview/abc": {"numbered": False}}
     agent._preview_blob_content = lambda uri: "preview body"
-    agent._derive_rollup_eligibility = lambda: None
 
     notice = agent._context_management_ephemeral()
 
@@ -830,44 +829,24 @@ def test_context_constraint_resolution_validation_and_max_input_exclusion():
     assert agent._resolved_context_constraint() is None
 
 
-def test_context_guidance_tiers_and_available_actions():
-    agent = make_agent()
-    candidate_turns = (1, 2)
-
-    assert agent._context_management_notices_ephemeral(
-        accounting={"constraint": 100, "usage_percent": 29},
-        rollup_candidate_turns=candidate_turns,
-        detachable_names=[],
-    ) == []
-
-    soft = agent._context_management_notices_ephemeral(
-        accounting={"constraint": 100, "usage_percent": 30},
-        rollup_candidate_turns=candidate_turns,
-        detachable_names=[],
+@pytest.mark.parametrize("usage", [29, 30, 79, 80])
+@pytest.mark.parametrize("rollups", [False, True])
+@pytest.mark.parametrize("names", [[], ["file.py"]])
+def test_context_guidance_tiers_and_available_actions(usage, rollups, names):
+    notices = make_agent()._context_management_notices_ephemeral(
+        accounting={"constraint": 100, "usage_percent": usage},
+        has_eligible_rollups=rollups,
+        detachable_names=names,
     )
-    assert "Eligible rollups exist" in soft[-1]
-
-    no_rollup = agent._context_management_notices_ephemeral(
-        accounting={"constraint": 100, "usage_percent": 30},
-        rollup_candidate_turns=(),
-        detachable_names=[],
-    )
-    assert no_rollup == []
-
-    cases = [
-        (candidate_turns, [], "Roll up eligible old context", "unview"),
-        ((), ["file.py"], "unview(...)", "Warn the user"),
-        (candidate_turns, ["file.py"], "Roll up eligible old context and detach", "Warn the user"),
-        ((), [], "Warn the user", "You are expected"),
-    ]
-    for available, names, included, excluded in cases:
-        notice = agent._context_management_notices_ephemeral(
-            accounting={"constraint": 100, "usage_percent": 80},
-            rollup_candidate_turns=available,
-            detachable_names=names,
-        )[-1]
-        assert included in notice
-        assert excluded not in notice
+    if usage < 30 or not (rollups or names):
+        assert notices == []
+        return
+    notice, = notices
+    assert ("eligible older work" in notice) == rollups
+    assert ("unview(...)" in notice) == bool(names)
+    assert ("or both" in notice) == bool(rollups and names)
+    assert ("Reduce context now" in notice) == (usage >= 80)
+    assert ("Consider" in notice) == (usage < 80)
 
 
 def test_context_accounting_estimation_failure_is_nonfatal():
@@ -886,7 +865,7 @@ def test_context_accounting_estimation_failure_is_nonfatal():
     }
     assert agent._context_management_notices_ephemeral(
         accounting=accounting,
-        rollup_candidate_turns=(),
+        has_eligible_rollups=False,
         detachable_names=[],
     ) == []
 

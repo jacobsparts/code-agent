@@ -1,5 +1,4 @@
 import copy
-import re
 from dataclasses import dataclass
 
 from code_agent.code_agent_coalesce import (
@@ -7,12 +6,14 @@ from code_agent.code_agent_coalesce import (
     is_repl_output_message,
     message_source_range,
     normalize_repl_messages,
-    select_projected_span,
     semantic_boundaries,
     semantic_segments,
 )
 from code_agent.persisted_preview_state import PersistedPreviewState
 from code_agent.session_message_state import reduce_canonical_message_events
+
+
+MIN_ROLLUP_CHARS = 10_000
 
 
 def _content_text(message: dict) -> str:
@@ -285,23 +286,18 @@ def _exact_projected_boundary_turns(
 
 
 def derive_rollup_candidate_turns(
-    events: list[dict],
+    turns: list[CompletedTurn],
     projected_messages: list[dict],
     persisted_state: PersistedPreviewState,
-    usage_percent: int | None = None,
 ) -> tuple[int, ...]:
-    """Return every turn number that may be passed to rollup().
-
-    Any two listed numbers, in listed order, form a valid rollup range.
-    """
+    """Return safe endpoints; the combined range must also meet the size minimum."""
     if not isinstance(persisted_state, PersistedPreviewState):
         raise TypeError("complete persisted preview state is required")
-    turns = completed_turns(events)
     if not turns:
         return ()
 
-    keep_last = 1 if usage_percent is not None and usage_percent >= 80 else 3
-    frontier = len(turns) - keep_last
+    # Protect the newest completed segment and the latest execution, if any.
+    frontier = len(turns) - 1
     execution_indexes = [
         index for index, turn in enumerate(turns) if turn.has_execution
     ]
@@ -381,64 +377,39 @@ def derive_agent_rollup_context(agent):
         ),
         min_savings_chars=agent.code_agent_coalesce_min_savings_chars,
     )
-    accounting = agent._context_accounting()
-    candidate_turns = derive_rollup_candidate_turns(
-        events,
-        projected_messages,
-        state,
-        usage_percent=None if accounting is None else accounting.get("usage_percent"),
-    )
-    rolled_up_upper_turns = rolled_up_upper_boundary_turns(
-        events,
-        state,
-        candidate_turns,
-    )
-    return (
-        events,
-        exact_messages,
-        state,
-        candidate_turns,
-        rolled_up_upper_turns,
-    )
-
-
-def rolled_up_upper_boundary_turns(
-    events: list[dict],
-    persisted_state: PersistedPreviewState,
-    candidate_turns: tuple[int, ...],
-) -> tuple[int, ...]:
     turns = completed_turns(events)
-    next_turn_by_end = {
-        turns[index].source_end_seq: turns[index + 1].turn_id
-        for index in range(len(turns) - 1)
-    }
-    candidate_set = set(candidate_turns)
-    return tuple(
-        turn_id
-        for _, source_end in _outer_active_placements(
-            persisted_state.active_placements
-        )
-        if (turn_id := next_turn_by_end.get(source_end)) in candidate_set
-    )
+    candidates = derive_rollup_candidate_turns(turns, projected_messages, state)
+    return turns, exact_messages, state, candidates
 
 
-def eligible_rollup_line(
-    candidate_turns: tuple[int, ...],
-    rolled_up_upper_turns: tuple[int, ...] = (),
-) -> str:
-    if len(candidate_turns) < 2:
+def rollup_interval_sizes(turns, messages, candidates) -> tuple[int, ...]:
+    """Count the same projected text as rollup(), in one pass over the messages."""
+    from code_agent.code_agent_coalesce import _content_text as projected_text
+
+    if len(candidates) < 2:
+        return ()
+    starts = {turn.turn_id: turn.source_start_seq for turn in turns}
+    boundaries = {starts[turn_id] for turn_id in candidates}
+    offsets = {}
+    total = 0
+    for message in messages:
+        source = message_source_range(message)
+        if source and source[0] in boundaries:
+            offsets.setdefault(source[0], total)
+            if source[0] == starts[candidates[-1]]:
+                break
+        total += len(projected_text(message))
+    positions = [offsets[starts[turn_id]] for turn_id in candidates]
+    return tuple(b - a for a, b in zip(positions, positions[1:]))
+
+
+def eligible_rollup_line(candidate_turns: tuple[int, ...], sizes: tuple[int, ...]) -> str:
+    if sum(sizes) < MIN_ROLLUP_CHARS:
         return ""
-    rolled_up = set(rolled_up_upper_turns)
-    ordinary = tuple(turn for turn in candidate_turns if turn not in rolled_up)
-    lines = []
-    if ordinary:
-        lines.append(
-            "Eligible normal turn boundaries: "
-            + ", ".join(str(turn_id) for turn_id in ordinary)
-        )
-    if rolled_up_upper_turns:
-        lines.append(
-            "Eligible existing-rollup upper boundaries: "
-            + ", ".join(str(turn_id) for turn_id in rolled_up_upper_turns)
-        )
-    return "\n".join(lines)
+    parts = [str(candidate_turns[0])]
+    for size, end in zip(sizes, candidate_turns[1:]):
+        parts.extend((f"{size:,} chars", str(end)))
+    return (
+        f"Eligible rollup boundaries ({MIN_ROLLUP_CHARS:,} characters minimum per rollup):\n"
+        + " — ".join(parts)
+    )

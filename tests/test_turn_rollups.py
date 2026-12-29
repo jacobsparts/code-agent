@@ -460,49 +460,22 @@ def test_incomplete_cross_exec_and_ambiguous_turns_are_omitted():
     assert completed_turns(events) == []
 
 
-def test_candidate_frontier_is_earlier_of_three_turns_ago_and_last_execution():
-    events, ids = completed_events(8, execution_ids={7})
+@pytest.mark.parametrize("execution_ids, count", [(set(), 8), ({15}, 8), ({7}, 4)])
+def test_frontier_protects_newest_completed_and_latest_execution(execution_ids, count):
+    events, ids = completed_events(8, execution_ids=execution_ids)
     candidates = derive_rollup_candidate_turns(
-        events,
-        projected_messages(events),
-        PersistedPreviewState.empty(),
+        completed_turns(events), projected_messages(events), PersistedPreviewState.empty()
     )
+    assert candidates == tuple(ids[:count])
 
-    assert candidates == tuple(ids[:4])
-    assert eligible_rollup_line(candidates) == (
-        "Eligible normal turn boundaries: "
-        + ", ".join(str(turn_id) for turn_id in ids[:4])
+
+def test_rollup_line_combines_small_intervals():
+    assert eligible_rollup_line((), ()) == ""
+    assert eligible_rollup_line((4, 45, 72), (4000, 5999)) == ""
+    assert eligible_rollup_line((4, 45, 72), (4000, 6000)) == (
+        "Eligible rollup boundaries (10,000 characters minimum per rollup):\n"
+        "4 — 4,000 chars — 45 — 6,000 chars — 72"
     )
-
-
-def test_candidate_frontier_keeps_three_turns_normally_but_one_under_pressure():
-    events, ids = completed_events(8)
-    projection = projected_messages(events)
-    state = PersistedPreviewState.empty()
-
-    expected_normal = tuple(ids[:-2])
-    assert derive_rollup_candidate_turns(events, projection, state) == expected_normal
-    assert derive_rollup_candidate_turns(
-        events, projection, state, usage_percent=79
-    ) == expected_normal
-    assert derive_rollup_candidate_turns(
-        events, projection, state, usage_percent=80
-    ) == tuple(ids)
-
-
-def test_candidate_frontier_pressure_cannot_move_past_last_execution_turn():
-    events, ids = completed_events(8, execution_ids={7})
-    projection = projected_messages(events)
-    state = PersistedPreviewState.empty()
-
-    for usage_percent in (None, 79, 80, 95):
-        candidates = derive_rollup_candidate_turns(
-            events,
-            projection,
-            state,
-            usage_percent=usage_percent,
-        )
-        assert candidates == tuple(ids[:4])
 
 
 def test_transition_after_release_completes_turns_without_new_user_message():
@@ -536,7 +509,7 @@ def test_ambiguous_projected_boundaries_are_not_listed_as_candidates():
     projection = projected_messages(events)
     projection.insert(2, copy.deepcopy(projection[1]))
     candidates = derive_rollup_candidate_turns(
-        events,
+        completed_turns(events),
         projection,
         PersistedPreviewState.empty(),
     )
@@ -545,7 +518,7 @@ def test_ambiguous_projected_boundaries_are_not_listed_as_candidates():
     projection = projected_messages(events)
     projection.insert(3, copy.deepcopy(projection[2]))
     candidates = derive_rollup_candidate_turns(
-        events,
+        completed_turns(events),
         projection,
         PersistedPreviewState.empty(),
     )
@@ -579,15 +552,10 @@ def test_active_child_hides_only_internal_candidate_turns():
         active_placements={(start, end): 100},
     )
 
-    candidates = derive_rollup_candidate_turns(events, projection, state)
+    candidates = derive_rollup_candidate_turns(completed_turns(events), projection, state)
 
-    assert candidates == (ids[0], ids[1], ids[3], ids[4], ids[5])
+    assert candidates == (ids[0], ids[1], *ids[3:])
     assert ids[2] not in candidates
-    assert eligible_rollup_line(candidates) == (
-        "Eligible normal turn boundaries: "
-        + ", ".join(str(turn_id) for turn_id in candidates)
-    )
-    assert eligible_rollup_line(()) == ""
 
 
 def test_structured_stdout_is_not_a_turn_and_counts_as_execution():
@@ -667,7 +635,7 @@ def test_attachment_invalidation_before_coalescing_remains_eligible():
         min_savings_chars=0,
     )
     assert ids[0] in derive_rollup_candidate_turns(
-        events,
+        completed_turns(events),
         projection,
         PersistedPreviewState.empty(),
     )
@@ -698,7 +666,7 @@ def test_materialized_attachment_identity_is_trusted_but_canonical_structure_is_
     )
     state = PersistedPreviewState.empty()
 
-    candidates = derive_rollup_candidate_turns(events, projection, state)
+    candidates = derive_rollup_candidate_turns(completed_turns(events), projection, state)
     assert candidates and candidates[0] == ids[0]
     node_index = next(
         index
@@ -713,14 +681,14 @@ def test_materialized_attachment_identity_is_trusted_but_canonical_structure_is_
     changed_body = copy.deepcopy(projection)
     changed_body[node_index]["_attachments"]["notes.txt"] = "forged body"
     with pytest.raises(Exception):
-        derive_rollup_candidate_turns(events, changed_body, state)
+        derive_rollup_candidate_turns(completed_turns(events), changed_body, state)
 
     changed_ref = copy.deepcopy(projection)
     changed_ref[node_index]["_attachment_refs"]["notes.txt"] = (
         "session://preview/forged"
     )
     with pytest.raises(Exception):
-        derive_rollup_candidate_turns(events, changed_ref, state)
+        derive_rollup_candidate_turns(completed_turns(events), changed_ref, state)
 
 
 def test_replay_materializes_attachments_then_coalesces_with_valid_identity(tmp_path):
@@ -766,7 +734,7 @@ def test_replay_materializes_attachments_then_coalesces_with_valid_identity(tmp_
         min_savings_chars=0,
     ))
     candidates = derive_rollup_candidate_turns(
-        store.get_events(session_id),
+        completed_turns(store.get_events(session_id)),
         agent.conversation.stored_messages(),
         PersistedPreviewState.empty(),
     )
@@ -832,7 +800,7 @@ def test_message_pinned_transition_reconstructs_exact_eligible_sections():
 
     assert node_text.count("[PreviewRef:") == 3
     assert ids[0] in derive_rollup_candidate_turns(
-        events,
+        completed_turns(events),
         projection,
         PersistedPreviewState.empty(),
     )
@@ -867,7 +835,7 @@ def test_replay_message_pinned_sections_remain_eligible(tmp_path):
     ))
 
     assert ids[0] in derive_rollup_candidate_turns(
-        store.get_events(session_id),
+        completed_turns(store.get_events(session_id)),
         agent.conversation.stored_messages(),
         PersistedPreviewState.empty(),
     )
@@ -1603,9 +1571,38 @@ def test_rollup_summary_validation_is_objective_and_nonmutating(
 
 
 
+def test_rollup_combined_character_threshold_and_reminder(tmp_path, capsys):
+    events, ids = completed_events(3)
+    for index, size in [(0, 9999), (2, 1_000)]:
+        release = events[index + 1]["payload"]["message"]["content"][0]["text"]
+        events[index]["payload"]["message"] = input_message("é" * (size - len(release)))
+    agent, store, session_id = _rollup_test_agent(events, tmp_path)
+    before = _rollup_snapshot(agent, store, session_id)
+    line = agent._rollup_eligibility_ephemeral()
+    assert "1 — 9,999 chars — 3 — 1,000 chars — 5" in line
+    agent.rollup(ids[0], ids[1], "too small")
+    assert "9,999 characters; minimum is 10,000" in capsys.readouterr().out
+    assert _rollup_snapshot(agent, store, session_id) == before
+
+    agent.rollup(ids[0], ids[2], "combined summary")
+    assert "Rolled up" in capsys.readouterr().out
+    for _ in range(2):
+        assert agent._rollup_eligibility_ephemeral() == ""
+
+
+def test_exact_minimum_rollup_accepts_unicode(tmp_path, capsys):
+    events, ids = completed_events(2)
+    release = events[1]["payload"]["message"]["content"][0]["text"]
+    events[0]["payload"]["message"] = input_message("é" * (10_000 - len(release)))
+    agent, _, _ = _rollup_test_agent(events, tmp_path)
+    assert "1 — 10,000 chars — 3" in agent._rollup_eligibility_ephemeral()
+    agent.rollup(*ids, "summary")
+    assert "Rolled up" in capsys.readouterr().out
+
+
 def test_rollup_live_success_and_validation_failure_are_atomic(tmp_path, capsys):
     events, ids = completed_events(6)
-    events[0]["payload"]["message"] = input_message("original details " * 100)
+    events[0]["payload"]["message"] = input_message("original details " * 1000)
     agent, store, session_id = _rollup_test_agent(events, tmp_path)
     before = _rollup_snapshot(agent, store, session_id)
 
@@ -1629,7 +1626,7 @@ def test_rollup_live_success_and_validation_failure_are_atomic(tmp_path, capsys)
 
 def test_rollup_injected_persistence_failure_is_atomic(tmp_path, monkeypatch):
     events, ids = completed_events(6)
-    events[0]["payload"]["message"] = input_message("original details " * 100)
+    events[0]["payload"]["message"] = input_message("original details " * 1000)
     agent, store, session_id = _rollup_test_agent(events, tmp_path)
     before = _rollup_snapshot(agent, store, session_id)
     monkeypatch.setattr(
@@ -1648,10 +1645,10 @@ def test_rollup_injected_persistence_failure_is_atomic(tmp_path, monkeypatch):
 def test_recursive_and_adjacent_rollups_preserve_outer_boundaries(tmp_path, capsys):
     events, ids = completed_events(7)
     for item in events[:4:2]:
-        item["payload"]["message"] = input_message("original details " * 100)
+        item["payload"]["message"] = input_message("original details " * 1000)
     agent, store, session_id = _rollup_test_agent(events, tmp_path)
 
-    assert agent.rollup(ids[0], ids[1], "child summary") is None
+    assert agent.rollup(ids[0], ids[1], "child summary" * 800) is None
     child_output = capsys.readouterr().out
     child_key = child_output.split("preview ", 1)[1].split(" ", 1)[0]
 
@@ -1669,7 +1666,7 @@ def test_recursive_and_adjacent_rollups_preserve_outer_boundaries(tmp_path, caps
 
 def test_rollup_ignores_stale_live_projection_and_rebuilds_authoritatively(tmp_path):
     events, ids = completed_events(6)
-    events[0]["payload"]["message"] = input_message("original details " * 100)
+    events[0]["payload"]["message"] = input_message("original details " * 1000)
     agent, store, session_id = _rollup_test_agent(events, tmp_path)
     agent.conversation.insert_message(
         3, {"role": "assistant", "content": [{"type": "text", "text": "stale live gap"}], "_event_seq": 999}

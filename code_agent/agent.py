@@ -452,7 +452,7 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             select_projected_span,
         )
         from code_agent.turn_rollups import (
-            completed_turns,
+            MIN_ROLLUP_CHARS,
             derive_agent_rollup_context,
             resolve_rollup_interval,
         )
@@ -497,11 +497,10 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             )
             return
         (
-            events,
+            turns,
             authoritative_messages,
             authoritative_state,
             candidate_turns,
-            _,
         ) = context
         if len(candidate_turns) < 2:
             print("Rollup rejected: no turns are currently available for rollup.")
@@ -510,7 +509,7 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
         try:
             source_start_seq, source_end_seq, _ = resolve_rollup_interval(
                 candidate_turns,
-                completed_turns(events),
+                turns,
                 start_turn,
                 end_turn,
             )
@@ -523,10 +522,16 @@ class CodeAgentBase(REPLAttachmentMixin, CLIMixin, REPLAgent):
             source_end_seq=source_end_seq,
         )
         selected = authoritative_messages[span.start_index:span.end_index]
+        original_chars = sum(len(_content_text(message)) for message in selected)
+        if original_chars < MIN_ROLLUP_CHARS:
+            print(
+                f"Rollup rejected: range contains {original_chars:,} characters; "
+                f"minimum is {MIN_ROLLUP_CHARS:,}."
+            )
+            return
         replacement = make_preview_replacement(
             [render_preview_ref("0" * 16, summary)], selected
         )
-        original_chars = sum(len(_content_text(message)) for message in selected)
         if original_chars <= len(replacement["content"][0]["text"]):
             print("Rollup rejected: estimated savings must be greater than zero.")
             return
@@ -1641,22 +1646,20 @@ def _code_agent_send_rg_available():
             ),
         }
 
-    def _rollup_context(self):
-        from code_agent.turn_rollups import derive_agent_rollup_context
-
-        return derive_agent_rollup_context(self)
-
-    def _rollup_candidate_turns(self) -> tuple[int, ...]:
-        context = self._rollup_context()
-        return () if context is None else context[3]
-
     def _rollup_eligibility_ephemeral(self) -> str:
-        from code_agent.turn_rollups import eligible_rollup_line
+        from code_agent.turn_rollups import (
+            derive_agent_rollup_context,
+            eligible_rollup_line,
+            rollup_interval_sizes,
+        )
 
-        context = self._rollup_context()
+        context = derive_agent_rollup_context(self)
         if context is None:
             return ""
-        return eligible_rollup_line(context[3], context[4])
+        turns, messages, _, candidates = context
+        return eligible_rollup_line(
+            candidates, rollup_interval_sizes(turns, messages, candidates)
+        )
 
     @staticmethod
     def _attachment_size_bytes(content) -> int | None:
@@ -1761,7 +1764,7 @@ def _code_agent_send_rg_available():
         self,
         *,
         accounting,
-        rollup_candidate_turns: tuple[int, ...],
+        has_eligible_rollups: bool,
         detachable_names: list[str],
     ) -> list[str]:
         notices = []
@@ -1776,67 +1779,45 @@ def _code_agent_send_rg_available():
         if usage_percent is None or constraint is None:
             return notices
 
-        has_eligible_rollups = len(rollup_candidate_turns) >= 2
-        has_detachable = bool(detachable_names)
+        if usage_percent < 30 or not (has_eligible_rollups or detachable_names):
+            return notices
 
-        if usage_percent >= 80:
-            if has_eligible_rollups and has_detachable:
-                action = (
-                    "Roll up eligible old context and detach attachments or expanded previews "
-                    "that are no longer needed."
-                )
-            elif has_eligible_rollups:
-                action = "Roll up eligible old context whose detailed contents are no longer needed."
-            elif has_detachable:
-                action = (
-                    "Detach attachments or expanded previews that are no longer needed with unview(...)."
-                )
-            else:
-                action = (
-                    "Warn the user that the context window is nearly exhausted and that continuing "
-                    "in a fresh session may be necessary."
-                )
-                notices.append(
-                    f"Context usage is {usage_percent}%, "
-                    "but no eligible rollups or detachable viewed context are available. "
-                    + action
-                )
-                return notices
-            notices.append(
-                f"Context usage is {usage_percent}%. "
-                f"You are expected to clean up context now. {action}"
+        urgent = usage_percent >= 80
+        actions = []
+        if has_eligible_rollups:
+            actions.append(
+                ("roll up" if urgent else "rolling up")
+                + " eligible older work you no longer need in detail"
             )
-        elif usage_percent >= 30 and has_eligible_rollups:
-            notices.append(
-                f"Context usage is {usage_percent}%. "
-                "Eligible rollups exist. Remember to roll up old context when its detailed "
-                "contents are no longer needed."
+        if detachable_names:
+            actions.append(
+                ("detach" if urgent else "detaching")
+                + " unneeded files or expanded PreviewRefs with unview(...)"
             )
+        action = ", ".join(actions)
+        if len(actions) == 2:
+            action += ", or both"
+        if urgent:
+            action = "Reduce context now. " + action[0].upper() + action[1:]
+        else:
+            action = "Consider " + action
+        notices.append(f"Context usage is {usage_percent}%. {action}. Prioritize large items.")
         return notices
 
     def _context_management_ephemeral(self) -> str:
         inventory_items = self._current_context_inventory()
         names = [item["name"] for item in inventory_items]
         accounting = self._context_accounting()
-        rollup_context = self._rollup_context()
-        candidate_turns = () if rollup_context is None else rollup_context[3]
-        rolled_up_upper_turns = (
-            () if rollup_context is None else rollup_context[4]
-        )
+        rollup_line = self._rollup_eligibility_ephemeral()
         sections = []
         inventory = self._context_inventory_ephemeral(inventory_items, accounting)
         if inventory:
             sections.append(inventory)
-        from code_agent.turn_rollups import eligible_rollup_line
-        rollup_line = eligible_rollup_line(
-            candidate_turns,
-            rolled_up_upper_turns,
-        )
         if rollup_line:
             sections.append(rollup_line)
         for notice in self._context_management_notices_ephemeral(
             accounting=accounting,
-            rollup_candidate_turns=candidate_turns,
+            has_eligible_rollups=bool(rollup_line),
             detachable_names=names,
         ):
             sections.append(notice)
@@ -2002,20 +1983,17 @@ Model-facing user messages beginning with `# Turn N` use N as the stable
 canonical identifier for that user-initiated interaction. These labels are
 navigation metadata; do not repeat or edit them.
 
-When present, the rollup eligibility lines separate normal turn boundaries
-from existing-rollup upper boundaries. Together they list the turn numbers
-available to a future `rollup(start_turn, end_turn, summary)` call. Any two
-listed numbers, earlier one first, form a valid rollup. A rollup from A to B
-replaces completed history beginning at A and ending immediately before B,
-like range(A, B). A and B remain listed afterwards; numbers between them do
-not. Existing-rollup upper boundaries identify already-rolled-up history;
-eligibility alone is not a reason to wrap the same history repeatedly.
-Numbers that are not listed cannot be used.
+Keep context short. Roll up older work once you no longer need its details.
+Use unview(path_or_uri) to detach unneeded files and expanded PreviewRefs.
 
-Use rollup only when detailed historical content is no longer needed in active
-context. When context pressure is high, consider rolling up eligible historical
-units that are no longer needed in detail. Exact content remains available by
-expanding the resulting PreviewRef with view(session://preview/...).
+Only user interactions and observe(..., transition=True) create new rollup
+boundaries. Polling, tool calls and ordinary observations do not.
+
+Use listed eligible boundaries for rollup(start, end, summary). It replaces
+history from start to just before end. The counts between the endpoints must
+total at least 10,000 characters. For example, 4 — 4,000 chars — 45 — 5,000
+chars — 72 gives only 9,000 for (4, 72), so that range is too small.
+Recover exact history with view("session://preview/...").
 
 A rollup summary must be shorter than the content it replaces and preserve
 information with value beyond the immediate implementation details, including
@@ -2122,10 +2100,6 @@ and continuation. think() content is not promoted during coalescing.
 pin() preserves the exact previous turn's code and output in full rather than
 summarizing it. pin() is only for the previous turn; it cannot pin the current
 turn or other historical turns, viewed files, or expanded previews.
-
-If context-management guidance indicates high usage, reduce active context by
-rolling up eligible old context and calling unview(path_or_uri) on no-longer-needed
-files or expanded previews.
 
 
 >>> tone_and_style()
